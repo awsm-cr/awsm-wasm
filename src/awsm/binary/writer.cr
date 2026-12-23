@@ -6,85 +6,146 @@ module Awsm::Binary
   class Writer
     getter io : IO
     getter position : Int64
+    @scratch_section : IO::Memory? = nil
+    @scratch_body : IO::Memory? = nil
 
     def initialize(@io : IO)
       @position = 0_i64
     end
 
+    # Reusable scratch IO::Memory for section framing (eliminates per-section allocations)
+    def with_section_buffer(&) : Bytes
+      buf = (@scratch_section ||= IO::Memory.new(128))
+      buf.clear
+      w = Writer.new(buf)
+      yield w
+      buf.to_slice
+    end
+
+    # Reusable scratch IO::Memory for function body framing
+    def with_body_buffer(&) : Bytes
+      buf = (@scratch_body ||= IO::Memory.new(128))
+      buf.clear
+      w = Writer.new(buf)
+      yield w
+      buf.to_slice
+    end
+
     # Write a single byte
+    @[AlwaysInline]
     def write_byte(value : UInt8) : Nil
       @io.write_byte(value)
       @position += 1
     end
 
     # Write bytes
+    @[AlwaysInline]
     def write_bytes(bytes : Bytes) : Nil
       @io.write(bytes)
       @position += bytes.size
     end
 
-    # Write a UInt32 in little-endian format
+    # Write a UInt32 in little-endian format (zero heap allocation!)
+    @[AlwaysInline]
     def write_u32_le(value : UInt32) : Nil
-      bytes = Bytes.new(4)
-      IO::ByteFormat::LittleEndian.encode(value, bytes)
-      write_bytes(bytes)
+      buf = uninitialized StaticArray(UInt8, 4)
+      IO::ByteFormat::LittleEndian.encode(value, buf.to_slice)
+      write_bytes(buf.to_slice)
     end
 
-    # Write a UInt64 in little-endian format
+    # Write a UInt64 in little-endian format (zero heap allocation!)
+    @[AlwaysInline]
     def write_u64_le(value : UInt64) : Nil
-      bytes = Bytes.new(8)
-      IO::ByteFormat::LittleEndian.encode(value, bytes)
-      write_bytes(bytes)
+      buf = uninitialized StaticArray(UInt8, 8)
+      IO::ByteFormat::LittleEndian.encode(value, buf.to_slice)
+      write_bytes(buf.to_slice)
     end
 
-    # Write a Float32 in little-endian format
+    # Write a Float32 in little-endian format (zero heap allocation!)
+    @[AlwaysInline]
     def write_f32_le(value : Float32) : Nil
-      bytes = Bytes.new(4)
-      IO::ByteFormat::LittleEndian.encode(value, bytes)
-      write_bytes(bytes)
+      write_u32_le(value.unsafe_as(UInt32))
     end
 
-    # Write a Float64 in little-endian format
+    # Write a Float64 in little-endian format (zero heap allocation!)
+    @[AlwaysInline]
     def write_f64_le(value : Float64) : Nil
-      bytes = Bytes.new(8)
-      IO::ByteFormat::LittleEndian.encode(value, bytes)
-      write_bytes(bytes)
+      write_u64_le(value.unsafe_as(UInt64))
     end
 
-    # Write unsigned LEB128-encoded integer
+    # Write unsigned LEB128-encoded integer (stack-buffered fast path)
+    @[AlwaysInline]
     def write_unsigned_leb128(value : UInt64) : Nil
-      LEB128.write_unsigned(@io, value)
-      update_position
+      if value < 0x80_u64
+        write_byte(value.to_u8)
+        return
+      end
+      buf = uninitialized StaticArray(UInt8, 10)
+      i = 0
+      v = value
+      loop do
+        byte = (v & 0x7F_u64).to_u8
+        v >>= 7
+        if v != 0
+          buf.unsafe_put(i, byte | 0x80_u8)
+          i += 1
+        else
+          buf.unsafe_put(i, byte)
+          i += 1
+          break
+        end
+      end
+      write_bytes(buf.to_slice[0, i])
     end
 
-    # Write signed LEB128-encoded integer
+    # Write signed LEB128-encoded integer (stack-buffered fast path)
+    @[AlwaysInline]
     def write_signed_leb128(value : Int64) : Nil
-      LEB128.write_signed(@io, value)
-      update_position
+      if value >= -64_i64 && value < 64_i64
+        write_byte((value & 0x7F_i64).to_u8)
+        return
+      end
+      buf = uninitialized StaticArray(UInt8, 10)
+      i = 0
+      v = value
+      loop do
+        byte = (v & 0x7F_i64).to_u8
+        v >>= 7
+        sign_bit = (byte & 0x40_u8) != 0
+        if (v == 0 && !sign_bit) || (v == -1 && sign_bit)
+          buf.unsafe_put(i, byte)
+          i += 1
+          break
+        else
+          buf.unsafe_put(i, byte | 0x80_u8)
+          i += 1
+        end
+      end
+      write_bytes(buf.to_slice[0, i])
     end
 
     # Write UInt32 as unsigned LEB128
+    @[AlwaysInline]
     def write_u32(value : UInt32) : Nil
-      LEB128.write_u32(@io, value)
-      update_position
+      write_unsigned_leb128(value.to_u64)
     end
 
     # Write UInt64 as unsigned LEB128
+    @[AlwaysInline]
     def write_u64(value : UInt64) : Nil
-      LEB128.write_u64(@io, value)
-      update_position
+      write_unsigned_leb128(value)
     end
 
     # Write Int32 as signed LEB128
+    @[AlwaysInline]
     def write_i32(value : Int32) : Nil
-      LEB128.write_i32(@io, value)
-      update_position
+      write_signed_leb128(value.to_i64)
     end
 
     # Write Int64 as signed LEB128
+    @[AlwaysInline]
     def write_i64(value : Int64) : Nil
-      LEB128.write_i64(@io, value)
-      update_position
+      write_signed_leb128(value)
     end
 
     # Write a UTF-8 encoded string

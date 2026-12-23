@@ -362,40 +362,32 @@ module Awsm::Binary
       end
     end
 
-    # Helper: write a section with size prefix
+    # Helper: write a section with size prefix using reusable scratch buffer
     private def write_section(writer : Writer, section_id : SectionID, &block) : Nil
       writer.write_byte(section_id.value)
 
-      # Write section content to a buffer to calculate size
-      buffer = IO::Memory.new
-      temp_writer = Writer.new(buffer)
-      yield temp_writer
+      section_bytes = writer.with_section_buffer do |temp_writer|
+        yield temp_writer
+      end
 
-      # Write size and content directly from IO::Memory slice (zero copy!)
-      section_bytes = buffer.to_slice
       writer.write_u32(section_bytes.size.to_u32)
       writer.write_bytes(section_bytes)
     end
 
-    # Helper: encode function body with locals compression
+    # Helper: encode function body with locals compression using reusable scratch buffer
     private def encode_function_body(writer : Writer, func : AST::Function) : Nil
-      # Function code is size-prefixed
-      buffer = IO::Memory.new
-      temp_writer = Writer.new(buffer)
+      body_bytes = writer.with_body_buffer do |temp_writer|
+        # Encode locals with RLE compression
+        compressed_locals = compress_locals(func.locals)
+        temp_writer.write_vector(compressed_locals) do |local|
+          temp_writer.write_u32(local[:count])
+          temp_writer.write_value_type(local[:type])
+        end
 
-      # Encode locals with RLE compression
-      # Group consecutive locals of the same type
-      compressed_locals = compress_locals(func.locals)
-      temp_writer.write_vector(compressed_locals) do |local|
-        temp_writer.write_u32(local[:count])
-        temp_writer.write_value_type(local[:type])
+        # Encode function body
+        InstructionEncoder.encode_expression(temp_writer, func.body)
       end
 
-      # Encode function body
-      InstructionEncoder.encode_expression(temp_writer, func.body)
-
-      # Write size-prefixed body directly from IO::Memory slice (zero copy!)
-      body_bytes = buffer.to_slice
       writer.write_u32(body_bytes.size.to_u32)
       writer.write_bytes(body_bytes)
     end
