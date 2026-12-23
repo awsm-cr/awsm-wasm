@@ -40,7 +40,6 @@ module Awsm::Binary
       parse_module(reader, filename)
     end
 
-    @[Logit::Log]
     private def parse_module(reader : Reader, filename : String? = nil) : AST::Module
       magic = reader.read_u32_le
       raise Error::InvalidMagic.new unless magic == MAGIC_NUMBER
