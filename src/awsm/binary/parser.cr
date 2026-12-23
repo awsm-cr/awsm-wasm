@@ -62,9 +62,8 @@ module Awsm::Binary
         # If the module is truncated, this will raise UnexpectedEnd, which is correct
         # behavior for normal parsing; malformed-module tests should handle that at the
         # runner/assertion layer.
-        payload = reader.read_bytes(section_size.to_i32)
-
-        section_reader = Reader.new(IO::Memory.new(payload))
+        payload = reader.read_slice(section_size.to_i32)
+        section_reader = Reader.new(payload)
 
         case section_id
         when .custom?

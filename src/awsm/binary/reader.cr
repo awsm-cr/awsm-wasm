@@ -9,9 +9,25 @@ module Awsm::Binary
     getter io : IO
     getter position : Int64
     getter filename : String?
+    @buf : Bytes?
+    @buf_pos : Int32
 
     def initialize(@io : IO, @filename : String? = nil)
       @position = 0_i64
+      if (mem = @io.as?(IO::Memory)) && mem.pos == 0
+        @buf = mem.to_slice
+        @buf_pos = 0
+      else
+        @buf = nil
+        @buf_pos = 0
+      end
+    end
+
+    def initialize(bytes : Bytes, @filename : String? = nil)
+      @io = IO::Memory.new(bytes, writeable: false)
+      @position = 0_i64
+      @buf = bytes
+      @buf_pos = 0
     end
 
     def to_json(json : JSON::Builder) : Nil
@@ -21,16 +37,45 @@ module Awsm::Binary
       end
     end
 
-    # Read a single byte
+    # Read a single byte (zero-dispatch fast path on Bytes)
+    @[AlwaysInline]
     def read_byte : UInt8
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("byte") if @buf_pos >= buf.size
+        b = buf.unsafe_fetch(@buf_pos)
+        @buf_pos += 1
+        @position = @buf_pos.to_i64
+        return b
+      end
       byte = @io.read_byte
       raise Error::UnexpectedEnd.new("byte") if byte.nil?
       @position += 1
       byte
     end
 
+    # Read a zero-copy sub-slice when backed by Bytes, otherwise allocates Bytes
+    def read_slice(n : Int32) : Bytes
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("bytes") if n < 0 || @buf_pos + n > buf.size
+        slice = buf[@buf_pos, n]
+        @buf_pos += n
+        @position = @buf_pos.to_i64
+        return slice
+      end
+      read_bytes(n)
+    end
+
     # Read exactly n bytes
     def read_bytes(n : Int32) : Bytes
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("bytes") if n < 0 || @buf_pos + n > buf.size
+        res = Bytes.new(n)
+        buf[@buf_pos, n].copy_to(res) if n > 0
+        @buf_pos += n
+        @position = @buf_pos.to_i64
+        return res
+      end
+
       bytes = Bytes.new(n)
 
       offset = 0
@@ -49,57 +94,137 @@ module Awsm::Binary
       bytes
     end
 
-    # Read a UInt32 in little-endian format
+    # Read a UInt32 in little-endian format (zero allocation on Bytes)
+    @[AlwaysInline]
     def read_u32_le : UInt32
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("bytes") if @buf_pos + 4 > buf.size
+        val = IO::ByteFormat::LittleEndian.decode(UInt32, buf[@buf_pos, 4])
+        @buf_pos += 4
+        @position = @buf_pos.to_i64
+        return val
+      end
       bytes = read_bytes(4)
       IO::ByteFormat::LittleEndian.decode(UInt32, bytes)
     end
 
-    # Read a UInt64 in little-endian format
+    # Read a UInt64 in little-endian format (zero allocation on Bytes)
+    @[AlwaysInline]
     def read_u64_le : UInt64
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("bytes") if @buf_pos + 8 > buf.size
+        val = IO::ByteFormat::LittleEndian.decode(UInt64, buf[@buf_pos, 8])
+        @buf_pos += 8
+        @position = @buf_pos.to_i64
+        return val
+      end
       bytes = read_bytes(8)
       IO::ByteFormat::LittleEndian.decode(UInt64, bytes)
     end
 
-    # Read a Float32 in little-endian format
+    # Read a Float32 in little-endian format (zero allocation on Bytes)
+    @[AlwaysInline]
     def read_f32_le : Float32
-      bytes = read_bytes(4)
-      IO::ByteFormat::LittleEndian.decode(Float32, bytes)
+      read_u32_le.unsafe_as(Float32)
     end
 
-    # Read a Float64 in little-endian format
+    # Read a Float64 in little-endian format (zero allocation on Bytes)
+    @[AlwaysInline]
     def read_f64_le : Float64
-      bytes = read_bytes(8)
-      IO::ByteFormat::LittleEndian.decode(Float64, bytes)
+      read_u64_le.unsafe_as(Float64)
     end
 
     # Read unsigned LEB128-encoded integer
     def read_unsigned_leb128 : UInt64
+      if buf = @buf
+        b0 = read_byte
+        return b0.to_u64 if b0 < 0x80_u8
+        result = (b0 & 0x7F_u8).to_u64
+        shift = 7_u32
+        loop do
+          b = read_byte
+          if shift == 63 && b > 1_u8
+            raise Error::ParseError.new("LEB128 integer overflow")
+          end
+          result |= (b & 0x7F_u8).to_u64 << shift
+          return result if b < 0x80_u8
+          shift += 7_u32
+          raise Error::ParseError.new("LEB128 integer representation too long") if shift > 63
+        end
+      end
       LEB128.read_unsigned(@io).tap { |_| update_position }
     end
 
     # Read signed LEB128-encoded integer
     def read_signed_leb128 : Int64
+      if buf = @buf
+        b0 = read_byte
+        if b0 < 0x80_u8
+          return (b0 & 0x40_u8) != 0 ? (b0.to_i64 | -128_i64) : b0.to_i64
+        end
+        result = (b0 & 0x7F_u8).to_u64
+        shift = 7_u32
+        loop do
+          b = read_byte
+          result |= (b & 0x7F_u8).to_u64 << shift
+          shift += 7_u32
+          if b < 0x80_u8
+            if shift < 64 && (b & 0x40_u8) != 0
+              result |= (~0_u64) << shift
+            end
+            return result.unsafe_as(Int64)
+          end
+          raise Error::ParseError.new("LEB128 integer representation too long") if shift >= 70
+        end
+      end
       LEB128.read_signed(@io).tap { |_| update_position }
     end
 
-    # Read unsigned LEB128 as UInt32
+    # Read unsigned LEB128 as UInt32 (1-byte fast path)
+    @[AlwaysInline]
     def read_u32 : UInt32
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("byte") if @buf_pos >= buf.size
+        b0 = buf.unsafe_fetch(@buf_pos)
+        if b0 < 0x80_u8
+          @buf_pos += 1
+          @position = @buf_pos.to_i64
+          return b0.to_u32
+        end
+        val = read_unsigned_leb128
+        raise Error::ParseError.new("LEB128 value #{val} exceeds UInt32::MAX") if val > UInt32::MAX
+        return val.to_u32
+      end
       LEB128.read_u32(@io).tap { |_| update_position }
     end
 
     # Read unsigned LEB128 as UInt64
     def read_u64 : UInt64
+      return read_unsigned_leb128 if @buf
       LEB128.read_u64(@io).tap { |_| update_position }
     end
 
-    # Read signed LEB128 as Int32
+    # Read signed LEB128 as Int32 (1-byte fast path)
+    @[AlwaysInline]
     def read_i32 : Int32
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("byte") if @buf_pos >= buf.size
+        b0 = buf.unsafe_fetch(@buf_pos)
+        if b0 < 0x80_u8
+          @buf_pos += 1
+          @position = @buf_pos.to_i64
+          return (b0 & 0x40_u8) != 0 ? (b0.to_i32 | -128_i32) : b0.to_i32
+        end
+        val = read_signed_leb128
+        raise Error::ParseError.new("LEB128 value #{val} out of Int32 range") if val < Int32::MIN || val > Int32::MAX
+        return val.to_i32
+      end
       LEB128.read_i32(@io).tap { |_| update_position }
     end
 
     # Read signed LEB128 as Int64
     def read_i64 : Int64
+      return read_signed_leb128 if @buf
       LEB128.read_i64(@io).tap { |_| update_position }
     end
 
@@ -112,7 +237,7 @@ module Awsm::Binary
     # Format: length (u32) followed by UTF-8 bytes
     def read_name : String
       length = read_u32
-      bytes = read_bytes(length.to_i32)
+      bytes = read_slice(length.to_i32)
       String.new(bytes)
     rescue ex : ArgumentError
       raise Error::ParseError.new("Invalid UTF-8 in name: #{ex.message}")
@@ -302,6 +427,9 @@ module Awsm::Binary
     # may not support `#peek`. In that case, treat EOF as unknown/false and rely on
     # higher-level bounds checks and section sizing.
     def eof? : Bool
+      if buf = @buf
+        return @buf_pos >= buf.size
+      end
       if @io.responds_to?(:peek)
         @io.peek.try(&.empty?) || false
       else
@@ -311,6 +439,12 @@ module Awsm::Binary
 
     # Skip n bytes
     def skip(n : Int32) : Nil
+      if buf = @buf
+        raise Error::UnexpectedEnd.new("bytes") if n < 0 || @buf_pos + n > buf.size
+        @buf_pos += n
+        @position = @buf_pos.to_i64
+        return
+      end
       read_bytes(n)
       nil
     end
