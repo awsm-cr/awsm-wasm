@@ -371,13 +371,8 @@ module Awsm::Binary
       temp_writer = Writer.new(buffer)
       yield temp_writer
 
-      # Write size and content
-      # Get the bytes that were written to the buffer
-      size = buffer.pos
-      buffer.rewind
-      section_bytes = Bytes.new(size)
-      buffer.read_fully(section_bytes)
-
+      # Write size and content directly from IO::Memory slice (zero copy!)
+      section_bytes = buffer.to_slice
       writer.write_u32(section_bytes.size.to_u32)
       writer.write_bytes(section_bytes)
     end
@@ -399,13 +394,8 @@ module Awsm::Binary
       # Encode function body
       InstructionEncoder.encode_expression(temp_writer, func.body)
 
-      # Write size-prefixed body
-      # Get the bytes that were written to the buffer
-      size = buffer.pos
-      buffer.rewind
-      body_bytes = Bytes.new(size)
-      buffer.read_fully(body_bytes)
-
+      # Write size-prefixed body directly from IO::Memory slice (zero copy!)
+      body_bytes = buffer.to_slice
       writer.write_u32(body_bytes.size.to_u32)
       writer.write_bytes(body_bytes)
     end
