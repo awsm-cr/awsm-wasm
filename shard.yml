@@ -1,0 +1,15 @@
+name: awsm-wasm
+version: 0.1.0
+
+authors:
+  - Stephen Belanger <admin@stephenbelanger.com>
+
+crystal: '>= 1.18.2'
+
+dependencies:
+  awsm-ast:
+    github: awsm-cr/awsm-ast
+  logit:
+    github: watzon/logit
+
+license: MIT
