@@ -37,6 +37,7 @@ module Awsm::Binary
   # reader = Awsm::Binary::Reader.new(Bytes[0x01, 0x00])
   # type_indices = Awsm::Binary::SectionParser.parse_function_section(reader)
   # ```
+  # :nodoc:
   module SectionParser
     extend self
 

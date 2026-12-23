@@ -39,6 +39,7 @@ module Awsm::Binary
   # writer = Awsm::Binary::Writer.new(io)
   # Awsm::Binary::SectionEncoder.encode_function_section(writer, [0_u32])
   # ```
+  # :nodoc:
   module SectionEncoder
     extend self
 

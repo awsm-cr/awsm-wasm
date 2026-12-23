@@ -34,6 +34,7 @@ module Awsm::Binary
   # reader = Awsm::Binary::Reader.new(Bytes[0x41, 0x2A, 0x0B])
   # expr = Awsm::Binary::InstructionParser.parse_expression(reader)
   # ```
+  # :nodoc:
   module InstructionParser
     extend self
 

@@ -37,6 +37,7 @@ module Awsm::Binary
   # expr = [Awsm::AST::I32ConstInstruction.new(42).as(Awsm::AST::Instruction)]
   # Awsm::Binary::InstructionEncoder.encode_expression(writer, expr)
   # ```
+  # :nodoc:
   module InstructionEncoder
     extend self
 
