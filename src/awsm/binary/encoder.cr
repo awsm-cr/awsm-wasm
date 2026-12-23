@@ -2,6 +2,13 @@ require "./writer"
 require "./section_encoder"
 require "awsm-ast"
 
+# Binary format parsing and encoding for WebAssembly (`.wasm`) modules.
+#
+# ```
+# mod = Awsm::AST::Module.new
+# bytes = Awsm::Binary::Encoder.encode(mod)
+# parsed = Awsm::Binary::Parser.parse(bytes)
+# ```
 module Awsm::Binary
   # Encoder for WebAssembly binary format modules.
   #
@@ -15,9 +22,10 @@ module Awsm::Binary
   # - A sequence of sections in the required order containing module components
   #
   # ## Example
+  #
   # ```
   # # Encode to bytes
-  # module_ast = AST::Module.new
+  # module_ast = Awsm::AST::Module.new
   # wasm_bytes = Awsm::Binary::Encoder.encode(module_ast)
   # File.write("output.wasm", wasm_bytes)
   #
@@ -35,14 +43,18 @@ module Awsm::Binary
     # WebAssembly binary format version (currently version 1)
     VERSION = 1_u32
 
-    # Encodes a WebAssembly module AST to a byte array.
+    # Encodes a WebAssembly module AST to a byte slice.
     #
-    # This method writes the binary format starting with the magic number and version,
+    # Writes the binary format starting with the magic number and version,
     # then encodes all sections in the proper order to produce a valid WebAssembly
     # binary module.
     #
+    # *module_ast* - The WebAssembly module AST to encode.
+    #
+    # Returns the encoded `.wasm` binary as `Bytes`.
+    #
     # ```
-    # module_ast = AST::Module.new
+    # module_ast = Awsm::AST::Module.new
     # wasm_bytes = Awsm::Binary::Encoder.encode(module_ast)
     # File.write("output.wasm", wasm_bytes)
     # ```
@@ -52,17 +64,22 @@ module Awsm::Binary
       io.to_slice
     end
 
-    # Encodes a WebAssembly module AST to an IO stream.
+    # Encodes a WebAssembly module AST to an `IO` stream.
     #
-    # This method writes the binary format to any IO destination (file, network, etc.),
+    # Writes the binary format to any `IO` destination (file, memory buffer, socket, etc.),
     # starting with the magic number and version, then encodes all sections in the
     # proper order to produce a valid WebAssembly binary module.
     #
     # Sections are written in the order required by the WebAssembly specification:
-    # Type, Import, Function, Table, Memory, Global, Export, Start, Element, Code, Data
+    # Type, Import, Function, Table, Memory, Global, Export, Start, Element, Code, Data.
+    #
+    # *module_ast* - The WebAssembly module AST to encode.
+    # *io* - The destination `IO` stream to write the binary module to.
+    #
+    # Returns `Nil`.
     #
     # ```
-    # module_ast = AST::Module.new
+    # module_ast = Awsm::AST::Module.new
     # File.open("output.wasm", "w") do |file|
     #   Awsm::Binary::Encoder.encode(module_ast, file)
     # end

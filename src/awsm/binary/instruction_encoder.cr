@@ -1,6 +1,13 @@
 require "./writer"
 require "awsm-ast"
 
+# Binary format parsing and encoding for WebAssembly (`.wasm`) modules.
+#
+# ```
+# io = IO::Memory.new
+# writer = Awsm::Binary::Writer.new(io)
+# Awsm::Binary::InstructionEncoder.encode_instruction(writer, Awsm::AST::I32ConstInstruction.new(42))
+# ```
 module Awsm::Binary
   # Encoder for WebAssembly instructions to the binary format.
   #
@@ -9,38 +16,49 @@ module Awsm::Binary
   # instruction type has specific encoding rules.
   #
   # WebAssembly instructions are encoded as:
-  # - A single-byte opcode (or multi-byte for extended opcodes like 0xFC prefix)
+  # - A single-byte opcode (or multi-byte for extended opcodes like `0xFB`, `0xFC`, `0xFD` prefixes)
   # - Optional immediate operands (indices, memory arguments, constants, etc.)
   #
   # Instructions are organized into categories:
-  # - Control: block, loop, if, br, return, call
+  # - Control: block, loop, if, br, return, call, try_table
   # - Parametric: drop, select
   # - Variable: local.get, local.set, global.get, global.set
   # - Memory: load, store, memory.size, memory.grow
   # - Numeric: const, arithmetic, comparison, conversion operations
   # - Reference: ref.null, ref.func, ref.is_null
   # - Table: table.get, table.set, and bulk operations
+  # - SIMD and GC: `0xFD`- and `0xFB`-prefixed instructions
   #
   # See: https://webassembly.github.io/spec/core/binary/instructions.html
+  #
+  # ```
+  # io = IO::Memory.new
+  # writer = Awsm::Binary::Writer.new(io)
+  # expr = [Awsm::AST::I32ConstInstruction.new(42).as(Awsm::AST::Instruction)]
+  # Awsm::Binary::InstructionEncoder.encode_expression(writer, expr)
+  # ```
   module InstructionEncoder
     extend self
 
     # Encodes a sequence of instructions forming an expression.
     #
-    # An expression is a sequence of instructions terminated by an END opcode (0x0B).
+    # An expression is a sequence of instructions terminated by an `END` opcode (`0x0B`).
     # Expressions are used in function bodies, initializers, and control structures.
     #
-    # Binary format: instruction* END
+    # Binary format: `instruction* END`
+    #
+    # *writer* - The binary writer to write the instructions to.
+    # *instructions* - Array of instruction AST nodes to encode.
+    #
+    # Returns `Nil`.
     #
     # ```
-    # # Example: Encode a simple expression like (i32.const 42)
-    # # Produces binary: 0x41 0x2A 0x0B
-    # expr = [AST::I32ConstInstruction.new(42)]
-    # InstructionEncoder.encode_expression(writer, expr)
+    # # Encode a simple expression like (i32.const 42) -> 0x41 0x2A 0x0B
+    # io = IO::Memory.new
+    # writer = Awsm::Binary::Writer.new(io)
+    # expr = [Awsm::AST::I32ConstInstruction.new(42).as(Awsm::AST::Instruction)]
+    # Awsm::Binary::InstructionEncoder.encode_expression(writer, expr)
     # ```
-    #
-    # *writer* - The binary writer to write the instructions to
-    # *instructions* - Array of instruction AST nodes to encode
     def encode_expression(writer : Writer, instructions : AST::Expression) : Nil
       instructions.each do |instr|
         encode_instruction(writer, instr)
@@ -53,22 +71,23 @@ module Awsm::Binary
     # Instructions consist of an opcode byte followed by zero or more immediate
     # operands. The operand types and count depend on the specific instruction type.
     #
-    # Some instructions use a two-byte encoding with a 0xFC prefix for extended
-    # opcodes (bulk memory and table operations).
+    # Extended instructions use prefix bytes (`0xFB` for GC, `0xFC` for bulk memory
+    # and table operations, `0xFD` for SIMD).
     #
-    # Binary format: opcode [immediates...]
+    # Binary format: `opcode [immediates...]`
+    #
+    # *writer* - The binary writer to write the instruction to.
+    # *instr* - The instruction AST node to encode.
+    #
+    # Returns `Nil`. Raises an error if an unknown instruction type is encountered.
     #
     # ```
-    # # Example: Encode i32.const 42
-    # # Produces binary: 0x41 0x2A
-    # instr = AST::I32ConstInstruction.new(42)
-    # InstructionEncoder.encode_instruction(writer, instr)
+    # # Encode i32.const 42 -> 0x41 0x2A
+    # io = IO::Memory.new
+    # writer = Awsm::Binary::Writer.new(io)
+    # instr = Awsm::AST::I32ConstInstruction.new(42)
+    # Awsm::Binary::InstructionEncoder.encode_instruction(writer, instr)
     # ```
-    #
-    # *writer* - The binary writer to write the instruction to
-    # *instr* - The instruction AST node to encode
-    #
-    # Raises an error if an unknown instruction type is encountered.
     def encode_instruction(writer : Writer, instr : AST::Instruction) : Nil
       case instr
       when AST::SimpleInstruction

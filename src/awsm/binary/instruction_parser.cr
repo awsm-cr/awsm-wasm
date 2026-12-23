@@ -1,6 +1,12 @@
 require "./reader"
 require "awsm-ast"
 
+# Binary format parsing and encoding for WebAssembly (`.wasm`) modules.
+#
+# ```
+# reader = Awsm::Binary::Reader.new(Bytes[0x41, 0x2A, 0x0B])
+# expr = Awsm::Binary::InstructionParser.parse_expression(reader)
+# ```
 module Awsm::Binary
   # Parser for WebAssembly instructions in the binary format.
   #
@@ -9,37 +15,44 @@ module Awsm::Binary
   # code, performing operations like arithmetic, memory access, control flow, etc.
   #
   # WebAssembly instructions are encoded with:
-  # - A single-byte opcode (or multi-byte for extended opcodes like 0xFC prefix)
+  # - A single-byte opcode (or multi-byte for extended opcodes like `0xFB`, `0xFC`, `0xFD` prefixes)
   # - Optional immediate operands (indices, memory arguments, constants, etc.)
   #
   # Instructions are organized into categories:
-  # - Control: block, loop, if, br, return, call
+  # - Control: block, loop, if, br, return, call, try_table
   # - Parametric: drop, select
   # - Variable: local.get, local.set, global.get, global.set
   # - Memory: load, store, memory.size, memory.grow
   # - Numeric: const, arithmetic, comparison, conversion operations
   # - Reference: ref.null, ref.func, ref.is_null
   # - Table: table.get, table.set, and bulk operations
+  # - SIMD and GC: `0xFD`- and `0xFB`-prefixed instructions
   #
   # See: https://webassembly.github.io/spec/core/binary/instructions.html
+  #
+  # ```
+  # reader = Awsm::Binary::Reader.new(Bytes[0x41, 0x2A, 0x0B])
+  # expr = Awsm::Binary::InstructionParser.parse_expression(reader)
+  # ```
   module InstructionParser
     extend self
 
     # Parses a sequence of instructions forming an expression.
     #
-    # An expression is a sequence of instructions terminated by an END opcode (0x0B).
+    # An expression is a sequence of instructions terminated by an `END` opcode (`0x0B`).
     # Expressions are used in function bodies, initializers, and control structures.
     #
-    # Binary format: instruction* END
+    # Binary format: `instruction* END`
+    #
+    # *reader* - The binary reader positioned at the start of the expression.
+    #
+    # Returns the parsed `AST::Expression` (array of instructions excluding the trailing `END`).
     #
     # ```
-    # # Example: Parse a simple expression like (i32.const 42)
-    # # Binary: 0x41 0x2A 0x0B
-    # expr = InstructionParser.parse_expression(reader)
-    # # Returns: [I32ConstInstruction(42)]
+    # # Parse a simple expression like (i32.const 42): 0x41 0x2A 0x0B
+    # reader = Awsm::Binary::Reader.new(Bytes[0x41, 0x2A, 0x0B])
+    # expr = Awsm::Binary::InstructionParser.parse_expression(reader)
     # ```
-    #
-    # *reader* - The binary reader positioned at the start of the expression
     def parse_expression(reader : Reader) : AST::Expression
       instructions = [] of AST::Instruction
 
@@ -57,21 +70,21 @@ module Awsm::Binary
     # Instructions consist of an opcode byte followed by zero or more immediate
     # operands. The operand types and count depend on the specific opcode.
     #
-    # Some instructions use a two-byte encoding with a 0xFC prefix for extended
-    # opcodes (bulk memory and table operations).
+    # Extended instructions use prefix bytes (`0xFB` for GC, `0xFC` for bulk memory
+    # and table operations, `0xFD` for SIMD).
     #
-    # Binary format: opcode [immediates...]
+    # Binary format: `opcode [immediates...]`
+    #
+    # *reader* - The binary reader positioned at the start of an instruction.
+    #
+    # Returns the parsed `AST::Instruction`. Raises `Error::UnknownOpcode` if an
+    # invalid opcode is encountered.
     #
     # ```
-    # # Example: Parse i32.const 42
-    # # Binary: 0x41 0x2A
-    # instr = InstructionParser.parse_instruction(reader)
-    # # Returns: I32ConstInstruction(42)
+    # # Parse i32.const 42: 0x41 0x2A
+    # reader = Awsm::Binary::Reader.new(Bytes[0x41, 0x2A])
+    # instr = Awsm::Binary::InstructionParser.parse_instruction(reader)
     # ```
-    #
-    # *reader* - The binary reader positioned at the start of an instruction
-    #
-    # Raises `UnknownOpcode` if an invalid opcode is encountered.
     def parse_instruction(reader : Reader) : AST::Instruction
       opcode_byte = reader.read_byte
 

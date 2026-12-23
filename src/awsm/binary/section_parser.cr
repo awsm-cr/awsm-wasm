@@ -2,6 +2,12 @@ require "./reader"
 require "./instruction_parser"
 require "awsm-ast"
 
+# Binary format parsing and encoding for WebAssembly (`.wasm`) modules.
+#
+# ```
+# reader = Awsm::Binary::Reader.new(Bytes[0x01, 0x00])
+# type_indices = Awsm::Binary::SectionParser.parse_function_section(reader)
+# ```
 module Awsm::Binary
   # Parser for WebAssembly module sections.
   #
@@ -11,8 +17,8 @@ module Awsm::Binary
   #
   # WebAssembly modules are composed of sections that appear in a specific order:
   # 1. Custom sections (can appear anywhere)
-  # 2. Type section - function type signatures
-  # 3. Import section - imported functions, tables, memories, and globals
+  # 2. Type section - function type signatures and WasmGC subtypes
+  # 3. Import section - imported functions, tables, memories, globals, and tags
   # 4. Function section - type indices for function bodies
   # 5. Table section - table definitions
   # 6. Memory section - memory definitions
@@ -23,8 +29,14 @@ module Awsm::Binary
   # 11. Code section - function bodies
   # 12. Data section - memory initializers
   # 13. DataCount section - count of data segments (post-MVP)
+  # 14. Tag section - exception tag definitions (Wasm 3.0)
   #
   # See: https://webassembly.github.io/spec/core/binary/modules.html#sections
+  #
+  # ```
+  # reader = Awsm::Binary::Reader.new(Bytes[0x01, 0x00])
+  # type_indices = Awsm::Binary::SectionParser.parse_function_section(reader)
+  # ```
   module SectionParser
     extend self
 
@@ -32,6 +44,11 @@ module Awsm::Binary
     #
     # Each section in a WebAssembly binary is prefixed with a single-byte ID
     # indicating its type.
+    #
+    # ```
+    # id = Awsm::Binary::SectionParser::SectionID.from_value?(1_u8)
+    # id # => Awsm::Binary::SectionParser::SectionID::Type
+    # ```
     enum SectionID : UInt8
       Custom    =  0
       Type      =  1
@@ -59,8 +76,16 @@ module Awsm::Binary
     # - name (vector of bytes as UTF-8 string)
     # - data (remaining bytes in section)
     #
-    # *reader* - The binary reader positioned at the start of the custom section content
-    # *size* - The total size of the custom section in bytes
+    # *reader* - The binary reader positioned at the start of the custom section content.
+    # *size* - The total size of the custom section payload in bytes.
+    #
+    # Returns the parsed `AST::CustomSection`.
+    #
+    # ```
+    # payload = Bytes[0x04, 0x6E, 0x61, 0x6D, 0x65, 0xAA, 0xBB]
+    # reader = Awsm::Binary::Reader.new(payload)
+    # custom = Awsm::Binary::SectionParser.parse_custom_section(reader, payload.size.to_u32)
+    # ```
     def parse_custom_section(reader : Reader, size : UInt32) : AST::CustomSection
       # Custom section payload layout:
       # - name: name_len:u32 (LEB128), then name_len bytes
@@ -102,12 +127,25 @@ module Awsm::Binary
     #
     # Binary format: vector of function types (parameter types → result types)
     #
-    # *reader* - The binary reader positioned at the start of the type section content
+    # *reader* - The binary reader positioned at the start of the type section content.
+    #
+    # Returns an `Array(Types::FuncType)` of parsed function signatures.
     def parse_type_section(reader : Reader) : Array(Types::FuncType)
       reader.read_vector { reader.read_func_type }
     end
 
-    # Parses the Wasm 3.0 type section (supports rec groups 0x4E, sub 0x50/0x4F, struct 0x5F, array 0x5E, func 0x60)
+    # Parses the Wasm 3.0 type section, supporting recursive type groups (`0x4E`),
+    # `sub` (`0x50`) / `sub final` (`0x4F`), struct (`0x5F`), array (`0x5E`), and
+    # function (`0x60`) types.
+    #
+    # *reader* - The binary reader positioned at the start of the type section content.
+    #
+    # Returns a flat `Array(Types::SubType)` containing all defined subtypes in index order.
+    #
+    # ```
+    # reader = Awsm::Binary::Reader.new(Bytes[0x01, 0x60, 0x00, 0x00])
+    # subtypes = Awsm::Binary::SectionParser.parse_type_section_v3(reader)
+    # ```
     def parse_type_section_v3(reader : Reader) : Array(Types::SubType)
       count = reader.read_u32
       result = [] of Types::SubType
@@ -134,7 +172,11 @@ module Awsm::Binary
       result
     end
 
-    # Parses the Wasm 3.0 tag section (section ID 13)
+    # Parses the Wasm 3.0 tag section (section ID 13) containing exception tag definitions.
+    #
+    # *reader* - The binary reader positioned at the start of the tag section content.
+    #
+    # Returns an `Array(Types::TagType)` of parsed tag types.
     def parse_tag_section(reader : Reader) : Array(Types::TagType)
       reader.read_vector { reader.read_tag_type }
     end
@@ -147,7 +189,9 @@ module Awsm::Binary
     #
     # Binary format: vector of imports (module name, entity name, import descriptor)
     #
-    # *reader* - The binary reader positioned at the start of the import section content
+    # *reader* - The binary reader positioned at the start of the import section content.
+    #
+    # Returns an `Array(AST::Import)` of parsed import declarations.
     def parse_import_section(reader : Reader) : Array(AST::Import)
       reader.read_vector { parse_import(reader) }
     end
@@ -191,7 +235,9 @@ module Awsm::Binary
     #
     # Binary format: vector of type indices (u32)
     #
-    # *reader* - The binary reader positioned at the start of the function section content
+    # *reader* - The binary reader positioned at the start of the function section content.
+    #
+    # Returns an `Array(UInt32)` of type section indices for each locally-defined function.
     def parse_function_section(reader : Reader) : Array(UInt32)
       reader.read_vector { reader.read_u32 }
     end
@@ -203,7 +249,9 @@ module Awsm::Binary
     #
     # Binary format: vector of table types (element type, limits)
     #
-    # *reader* - The binary reader positioned at the start of the table section content
+    # *reader* - The binary reader positioned at the start of the table section content.
+    #
+    # Returns an `Array(Types::TableType)` of parsed table types.
     def parse_table_section(reader : Reader) : Array(Types::TableType)
       reader.read_vector { reader.read_table_type }
     end
@@ -215,7 +263,9 @@ module Awsm::Binary
     #
     # Binary format: vector of memory types (limits)
     #
-    # *reader* - The binary reader positioned at the start of the memory section content
+    # *reader* - The binary reader positioned at the start of the memory section content.
+    #
+    # Returns an `Array(Types::MemType)` of parsed memory types.
     def parse_memory_section(reader : Reader) : Array(Types::MemType)
       reader.read_vector { reader.read_mem_type }
     end
@@ -227,7 +277,9 @@ module Awsm::Binary
     #
     # Binary format: vector of globals (global type, initializer expression)
     #
-    # *reader* - The binary reader positioned at the start of the global section content
+    # *reader* - The binary reader positioned at the start of the global section content.
+    #
+    # Returns an `Array(AST::Global)` of parsed global variable definitions.
     def parse_global_section(reader : Reader) : Array(AST::Global)
       reader.read_vector { parse_global(reader) }
     end
@@ -246,7 +298,9 @@ module Awsm::Binary
     #
     # Binary format: vector of exports (name, external kind, entity index)
     #
-    # *reader* - The binary reader positioned at the start of the export section content
+    # *reader* - The binary reader positioned at the start of the export section content.
+    #
+    # Returns an `Array(AST::Export)` of parsed export declarations.
     def parse_export_section(reader : Reader) : Array(AST::Export)
       reader.read_vector { parse_export(reader) }
     end
@@ -266,7 +320,9 @@ module Awsm::Binary
     #
     # Binary format: function index (u32)
     #
-    # *reader* - The binary reader positioned at the start of the start section content
+    # *reader* - The binary reader positioned at the start of the start section content.
+    #
+    # Returns the `UInt32` function index of the start function.
     def parse_start_section(reader : Reader) : UInt32
       reader.read_u32
     end
@@ -280,7 +336,9 @@ module Awsm::Binary
     #
     # Binary format: vector of element segments (mode, table index, offset, type, initializers)
     #
-    # *reader* - The binary reader positioned at the start of the element section content
+    # *reader* - The binary reader positioned at the start of the element section content.
+    #
+    # Returns an `Array(AST::Element)` of parsed element segments.
     def parse_element_section(reader : Reader) : Array(AST::Element)
       reader.read_vector { parse_element(reader) }
     end
@@ -351,8 +409,10 @@ module Awsm::Binary
     #
     # Binary format: vector of function bodies (size, locals, instructions)
     #
-    # *reader* - The binary reader positioned at the start of the code section content
-    # *type_indices* - Array of type indices from the function section
+    # *reader* - The binary reader positioned at the start of the code section content.
+    # *type_indices* - Array of type indices from the function section.
+    #
+    # Returns an `Array(AST::Function)` of parsed function definitions.
     def parse_code_section(reader : Reader, type_indices : Array(UInt32)) : Array(AST::Function)
       count = reader.read_u32
       Array(AST::Function).new(count.to_i32) do |i|
@@ -385,7 +445,9 @@ module Awsm::Binary
     #
     # Binary format: vector of data segments (mode, memory index, offset, bytes)
     #
-    # *reader* - The binary reader positioned at the start of the data section content
+    # *reader* - The binary reader positioned at the start of the data section content.
+    #
+    # Returns an `Array(AST::Data)` of parsed data segments.
     def parse_data_section(reader : Reader) : Array(AST::Data)
       reader.read_vector { parse_data(reader) }
     end
@@ -416,6 +478,12 @@ module Awsm::Binary
 
     # Helper to get LEB128 encoded size (approximation)
     private module LEB128
+      # Returns the number of bytes required to unsigned-LEB128-encode `value`.
+      #
+      # Parameters:
+      # - `value`: unsigned 32-bit integer to measure.
+      #
+      # Returns the encoded byte length as an `Int32`.
       def self.encoded_size(value : UInt32) : Int32
         size = 0
         loop do

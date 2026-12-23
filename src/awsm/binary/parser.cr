@@ -3,14 +3,20 @@ require "./reader"
 require "./section_parser"
 require "awsm-ast"
 
+# Binary format parsing and encoding for WebAssembly (`.wasm`) modules.
+#
+# ```
+# bytes = Bytes[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+# mod = Awsm::Binary::Parser.parse(bytes)
+# ```
 module Awsm::Binary
   # Parser for WebAssembly binary format modules.
   #
   # The WebAssembly binary format is a header (magic + version) followed by a
   # sequence of sections. Each section is encoded as:
-  #   - id: u8
-  #   - size: u32 (unsigned LEB128)
-  #   - payload: `size` bytes
+  # - `id`: `u8`
+  # - `size`: `u32` (unsigned LEB128)
+  # - `payload`: `size` bytes
   #
   # Conformance suites include deliberately malformed binaries where section payloads
   # may be truncated or otherwise inconsistent. The parser must never accidentally
@@ -19,14 +25,34 @@ module Awsm::Binary
   #
   # This implementation:
   # - Reads section payload bytes directly from the outer reader into an in-memory buffer
-  # - Parses that buffer with a nested Reader backed by IO::Memory
+  # - Parses that buffer with a nested `Reader` backed by `Bytes`
   # - Ensures section-local parsing cannot consume bytes from the next section
+  #
+  # ```
+  # wasm_bytes = File.read("module.wasm").to_slice
+  # mod = Awsm::Binary::Parser.parse(wasm_bytes, "module.wasm")
+  # ```
   module Parser
     extend self
 
+    # WebAssembly magic number (`\0asm`) encoded as little-endian `UInt32`.
     MAGIC_NUMBER = 0x6D736100_u32 # "\0asm" little-endian
-    VERSION      =          1_u32
 
+    # Supported WebAssembly binary format version (`1`).
+    VERSION = 1_u32
+
+    # Parses a WebAssembly binary module from a byte slice.
+    #
+    # *bytes* - Raw `.wasm` binary bytes to parse.
+    # *filename* - Optional source filename attached to the resulting `AST::Module` and error messages.
+    #
+    # Returns the parsed `AST::Module`. Raises `Error::InvalidMagic`, `Error::InvalidVersion`,
+    # `Error::UnknownSection`, `Error::UnexpectedEnd`, or `Error::ParseError` on malformed input.
+    #
+    # ```
+    # bytes = Bytes[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+    # mod = Awsm::Binary::Parser.parse(bytes, "empty.wasm")
+    # ```
     @[Logit::Log]
     def parse(bytes : Bytes, filename : String? = nil) : AST::Module
       io = IO::Memory.new(bytes)
@@ -34,6 +60,19 @@ module Awsm::Binary
       parse_module(reader, filename)
     end
 
+    # Parses a WebAssembly binary module from an `IO` stream.
+    #
+    # *io* - Readable `IO` stream positioned at the beginning of a `.wasm` binary.
+    # *filename* - Optional source filename attached to the resulting `AST::Module` and error messages.
+    #
+    # Returns the parsed `AST::Module`. Raises `Error::InvalidMagic`, `Error::InvalidVersion`,
+    # `Error::UnknownSection`, `Error::UnexpectedEnd`, or `Error::ParseError` on malformed input.
+    #
+    # ```
+    # File.open("module.wasm", "r") do |file|
+    #   mod = Awsm::Binary::Parser.parse(file, "module.wasm")
+    # end
+    # ```
     @[Logit::Log]
     def parse(io : IO, filename : String? = nil) : AST::Module
       reader = Reader.new(io, filename)
