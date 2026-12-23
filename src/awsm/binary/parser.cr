@@ -54,11 +54,8 @@ module Awsm::Binary
         section_id_byte = reader.read_byte
         section_size = reader.read_u32
 
-        section_id = begin
-          SectionParser::SectionID.new(section_id_byte)
-        rescue
-          raise Error::UnknownSection.new(section_id_byte)
-        end
+        section_id = SectionParser::SectionID.from_value?(section_id_byte) ||
+                     raise Error::UnknownSection.new(section_id_byte)
 
         # Read the section payload bytes *from the outer reader* so we never depend on
         # EOF semantics of nested IO wrappers.
