@@ -5,3 +5,4 @@
 *.dwarf
 shard.lock
 shard.override.yml
+/conformance/.work/

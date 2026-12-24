@@ -57,7 +57,6 @@ describe "Awsm::Binary::Encoder" do
       module_ast.types << func_type
 
       # Add function
-      module_ast.function_types << 0_u32
       func_body = [
         Awsm::AST::I32ConstInstruction.new(42),
       ] of Awsm::AST::Instruction

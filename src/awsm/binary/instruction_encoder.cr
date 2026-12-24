@@ -1,376 +1,210 @@
-require "./writer"
-require "awsm-ast"
+require "./type_writer"
 
-# Binary format parsing and encoding for WebAssembly (`.wasm`) modules.
-#
-# ```
-# io = IO::Memory.new
-# writer = Awsm::Binary::Writer.new(io)
-# Awsm::Binary::InstructionEncoder.encode_instruction(writer, Awsm::AST::I32ConstInstruction.new(42))
-# ```
 module Awsm::Binary
-  # Encoder for WebAssembly instructions to the binary format.
-  #
-  # This module handles encoding AST instruction nodes to their binary representation.
-  # Instructions are the fundamental building blocks of WebAssembly code, and each
-  # instruction type has specific encoding rules.
-  #
-  # WebAssembly instructions are encoded as:
-  # - A single-byte opcode (or multi-byte for extended opcodes like `0xFB`, `0xFC`, `0xFD` prefixes)
-  # - Optional immediate operands (indices, memory arguments, constants, etc.)
-  #
-  # Instructions are organized into categories:
-  # - Control: block, loop, if, br, return, call, try_table
-  # - Parametric: drop, select
-  # - Variable: local.get, local.set, global.get, global.set
-  # - Memory: load, store, memory.size, memory.grow
-  # - Numeric: const, arithmetic, comparison, conversion operations
-  # - Reference: ref.null, ref.func, ref.is_null
-  # - Table: table.get, table.set, and bulk operations
-  # - SIMD and GC: `0xFD`- and `0xFB`-prefixed instructions
-  #
-  # See: https://webassembly.github.io/spec/core/binary/instructions.html
-  #
-  # ```
-  # io = IO::Memory.new
-  # writer = Awsm::Binary::Writer.new(io)
-  # expr = [Awsm::AST::I32ConstInstruction.new(42).as(Awsm::AST::Instruction)]
-  # Awsm::Binary::InstructionEncoder.encode_expression(writer, expr)
-  # ```
+  # Encodes instruction sequences.
   # :nodoc:
-  module InstructionEncoder
-    extend self
+  class InstructionEncoder
+    # Whether any encoded instruction refers to a data segment, which requires
+    # a data count section.
+    getter? uses_data_segments = false
 
-    # Encodes a sequence of instructions forming an expression.
-    #
-    # An expression is a sequence of instructions terminated by an `END` opcode (`0x0B`).
-    # Expressions are used in function bodies, initializers, and control structures.
-    #
-    # Binary format: `instruction* END`
-    #
-    # *writer* - The binary writer to write the instructions to.
-    # *instructions* - Array of instruction AST nodes to encode.
-    #
-    # Returns `Nil`.
-    #
-    # ```
-    # # Encode a simple expression like (i32.const 42) -> 0x41 0x2A 0x0B
-    # io = IO::Memory.new
-    # writer = Awsm::Binary::Writer.new(io)
-    # expr = [Awsm::AST::I32ConstInstruction.new(42).as(Awsm::AST::Instruction)]
-    # Awsm::Binary::InstructionEncoder.encode_expression(writer, expr)
-    # ```
-    def encode_expression(writer : Writer, instructions : AST::Expression) : Nil
-      instructions.each do |instr|
-        encode_instruction(writer, instr)
-      end
-      writer.write_byte(AST::Opcode::End.value.to_u8)
+    def initialize(@writer : Writer)
     end
 
-    # Encodes a single instruction to the binary format.
-    #
-    # Instructions consist of an opcode byte followed by zero or more immediate
-    # operands. The operand types and count depend on the specific instruction type.
-    #
-    # Extended instructions use prefix bytes (`0xFB` for GC, `0xFC` for bulk memory
-    # and table operations, `0xFD` for SIMD).
-    #
-    # Binary format: `opcode [immediates...]`
-    #
-    # *writer* - The binary writer to write the instruction to.
-    # *instr* - The instruction AST node to encode.
-    #
-    # Returns `Nil`. Raises an error if an unknown instruction type is encountered.
-    #
-    # ```
-    # # Encode i32.const 42 -> 0x41 0x2A
-    # io = IO::Memory.new
-    # writer = Awsm::Binary::Writer.new(io)
-    # instr = Awsm::AST::I32ConstInstruction.new(42)
-    # Awsm::Binary::InstructionEncoder.encode_instruction(writer, instr)
-    # ```
-    def encode_instruction(writer : Writer, instr : AST::Instruction) : Nil
-      case instr
-      when AST::SimpleInstruction
-        writer.write_byte(instr.opcode.value.to_u8)
-      when AST::BlockInstruction
-        encode_block(writer, instr)
-      when AST::IfInstruction
-        encode_if(writer, instr)
-      when AST::BrInstruction
-        writer.write_byte(instr.opcode.value.to_u8)
-        writer.write_u32(instr.label_idx)
+    # Encodes *body* followed by the final `end`.
+    def encode_expression(body : AST::Expression) : Nil
+      encode_all(body)
+      write_opcode(AST::Opcode::End)
+    end
+
+    private def encode_all(body : AST::Expression) : Nil
+      body.each { |instruction| encode(instruction) }
+    end
+
+    private def encode(instruction : AST::Instruction) : Nil
+      case instruction
+      when AST::SimpleInstruction then write_opcode(instruction.opcode)
+      when AST::BlockInstruction, AST::IfInstruction, AST::TryTableInstruction
+        encode_block(instruction)
+      else
+        write_opcode(instruction.opcode)
+        case instruction.opcode
+        when .gc_prefix?   then encode_gc(instruction)
+        when .fc_prefix?   then encode_fc(instruction)
+        when .simd_prefix? then encode_simd(instruction)
+        else                    encode_immediates(instruction)
+        end
+      end
+    end
+
+    private def encode_block(instruction) : Nil
+      write_opcode(instruction.opcode)
+      @writer.write_block_type(instruction.block_type)
+      case instruction
+      in AST::BlockInstruction then encode_all(instruction.body)
+      in AST::IfInstruction
+        encode_all(instruction.then_body)
+        unless instruction.else_body.empty?
+          write_opcode(AST::Opcode::Else)
+          encode_all(instruction.else_body)
+        end
+      in AST::TryTableInstruction
+        @writer.write_vector(instruction.catches) { |clause| encode_catch(clause) }
+        encode_all(instruction.body)
+      end
+      write_opcode(AST::Opcode::End)
+    end
+
+    private def encode_catch(clause : AST::CatchClause) : Nil
+      @writer.write_byte(clause.kind.value)
+      clause.tag_idx.try { |tag| indices(tag) }
+      indices(clause.label_idx)
+    end
+
+    private def encode_immediates(instruction : AST::Instruction) : Nil
+      case instruction
+      when AST::BrInstruction then indices(instruction.label_idx)
       when AST::BrTableInstruction
-        encode_br_table(writer, instr)
-      when AST::CallInstruction
-        writer.write_byte(AST::Opcode::Call.value.to_u8)
-        writer.write_u32(instr.func_idx)
-      when AST::CallIndirectInstruction
-        writer.write_byte(AST::Opcode::CallIndirect.value.to_u8)
-        writer.write_u32(instr.type_idx)
-        writer.write_u32(instr.table_idx)
+        @writer.write_vector(instruction.labels) { |label| indices(label) }
+        indices(instruction.default_label)
+      when AST::CallInstruction, AST::ReturnCallInstruction, AST::RefFuncInstruction
+        indices(instruction.func_idx)
+      when AST::CallIndirectInstruction, AST::ReturnCallIndirectInstruction
+        indices(instruction.type_idx, instruction.table_idx)
+      when AST::CallRefInstruction, AST::ReturnCallRefInstruction
+        indices(instruction.type_idx)
+      when AST::ThrowInstruction then indices(instruction.tag_idx)
       when AST::SelectTypedInstruction
-        encode_select_typed(writer, instr)
-      when AST::VarInstruction
-        writer.write_byte(instr.opcode.value.to_u8)
-        writer.write_u32(instr.index)
-      when AST::TableInstruction
-        writer.write_byte(instr.opcode.value.to_u8)
-        writer.write_u32(instr.table_idx)
-      when AST::MemoryInstruction
-        encode_memory_instr(writer, instr)
-      when AST::MemorySizeGrowInstruction
-        writer.write_byte(instr.opcode.value.to_u8)
-        writer.write_u32(instr.mem_idx)
-      when AST::I32ConstInstruction
-        writer.write_byte(AST::Opcode::I32Const.value.to_u8)
-        writer.write_i32(instr.value)
-      when AST::I64ConstInstruction
-        writer.write_byte(AST::Opcode::I64Const.value.to_u8)
-        writer.write_i64(instr.value)
-      when AST::F32ConstInstruction
-        writer.write_byte(AST::Opcode::F32Const.value.to_u8)
-        writer.write_f32_le(instr.value)
-      when AST::F64ConstInstruction
-        writer.write_byte(AST::Opcode::F64Const.value.to_u8)
-        writer.write_f64_le(instr.value)
-      when AST::RefNullInstruction
-        writer.write_byte(AST::Opcode::RefNull.value.to_u8)
-        writer.write_value_type(instr.ref_type)
-      when AST::RefFuncInstruction
-        writer.write_byte(AST::Opcode::RefFunc.value.to_u8)
-        writer.write_u32(instr.func_idx)
-      when AST::FcInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(instr.fc_opcode.value.to_u32)
+        @writer.write_vector(instruction.types) { |type| @writer.write_value_type(type) }
+      when AST::VarInstruction            then indices(instruction.index)
+      when AST::TableInstruction          then indices(instruction.table_idx)
+      when AST::MemoryInstruction         then encode_memarg(instruction.memarg)
+      when AST::MemorySizeGrowInstruction then indices(instruction.mem_idx)
+      when AST::I32ConstInstruction       then @writer.write_i32(instruction.value)
+      when AST::I64ConstInstruction       then @writer.write_i64(instruction.value)
+      when AST::F32ConstInstruction       then @writer.write_f32_le(instruction.value)
+      when AST::F64ConstInstruction       then @writer.write_f64_le(instruction.value)
+      when AST::RefNullInstruction        then @writer.write_heap_type(instruction.heap_type)
+      else                                     raise unsupported(instruction)
+      end
+    end
+
+    private def encode_fc(instruction : AST::Instruction) : Nil
+      case instruction
+      when AST::FcInstruction then fc(instruction.fc_opcode)
       when AST::MemoryInitInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::MemoryInit.value.to_u32)
-        writer.write_u32(instr.data_idx)
-        writer.write_u32(instr.mem_idx)
+        @uses_data_segments = true
+        fc(:memory_init, instruction.data_idx, instruction.mem_idx)
       when AST::DataDropInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::DataDrop.value.to_u32)
-        writer.write_u32(instr.data_idx)
-      when AST::MemoryCopyInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::MemoryCopy.value.to_u32)
-        writer.write_u32(instr.dest_mem)
-        writer.write_u32(instr.src_mem)
-      when AST::MemoryFillInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::MemoryFill.value.to_u32)
-        writer.write_u32(instr.mem_idx)
-      when AST::TableInitInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::TableInit.value.to_u32)
-        writer.write_u32(instr.elem_idx)
-        writer.write_u32(instr.table_idx)
-      when AST::ElemDropInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::ElemDrop.value.to_u32)
-        writer.write_u32(instr.elem_idx)
-      when AST::TableCopyInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::TableCopy.value.to_u32)
-        writer.write_u32(instr.dest_table)
-        writer.write_u32(instr.src_table)
-      when AST::TableGrowInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::TableGrow.value.to_u32)
-        writer.write_u32(instr.table_idx)
-      when AST::TableSizeInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::TableSize.value.to_u32)
-        writer.write_u32(instr.table_idx)
-      when AST::TableFillInstruction
-        writer.write_byte(0xFC_u8) # FC prefix
-        writer.write_u32(AST::FcOpcode::TableFill.value.to_u32)
-        writer.write_u32(instr.table_idx)
-      when AST::SimdInstruction
-        writer.write_byte(0xFD_u8)
-        writer.write_u32(instr.simd_opcode.value)
-      when AST::SimdConstInstruction
-        writer.write_byte(0xFD_u8)
-        writer.write_u32(AST::SimdOpcode::V128Const.value)
-        writer.write_bytes(instr.bytes.to_slice)
-      when AST::SimdShuffleInstruction
-        writer.write_byte(0xFD_u8)
-        writer.write_u32(AST::SimdOpcode::I8x16Shuffle.value)
-        writer.write_bytes(instr.lanes.to_slice)
-      when AST::SimdLaneInstruction
-        writer.write_byte(0xFD_u8)
-        writer.write_u32(instr.simd_opcode.value)
-        writer.write_byte(instr.lane)
-      when AST::SimdMemInstruction
-        writer.write_byte(0xFD_u8)
-        writer.write_u32(instr.simd_opcode.value)
-        encode_memarg(writer, instr.memarg)
-      when AST::SimdMemLaneInstruction
-        writer.write_byte(0xFD_u8)
-        writer.write_u32(instr.simd_opcode.value)
-        encode_memarg(writer, instr.memarg)
-        writer.write_byte(instr.lane)
-      when AST::ReturnCallInstruction
-        writer.write_byte(0x12_u8)
-        writer.write_u32(instr.func_idx)
-      when AST::ReturnCallIndirectInstruction
-        writer.write_byte(0x13_u8)
-        writer.write_u32(instr.type_idx)
-        writer.write_u32(instr.table_idx)
-      when AST::CallRefInstruction
-        writer.write_byte(0x14_u8)
-        writer.write_u32(instr.type_idx)
-      when AST::ReturnCallRefInstruction
-        writer.write_byte(0x15_u8)
-        writer.write_u32(instr.type_idx)
-      when AST::BrOnNullInstruction
-        writer.write_byte(instr.opcode.value.to_u8)
-        writer.write_u32(instr.label_idx)
-      when AST::ThrowInstruction
-        writer.write_byte(0x08_u8)
-        writer.write_u32(instr.tag_idx)
-      when AST::TryTableInstruction
-        writer.write_byte(0x1F_u8)
-        encode_block_type(writer, instr.block_type)
-        writer.write_u32(instr.catches.size.to_u32)
-        instr.catches.each do |c|
-          writer.write_byte(c.kind.value)
-          if tidx = c.tag_idx
-            writer.write_u32(tidx)
-          end
-          writer.write_u32(c.label_idx)
-        end
-        instr.body.each { |b| encode_instruction(writer, b) }
-        writer.write_byte(0x0B_u8)
-      when AST::GcSimpleInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(instr.gc_opcode.value)
-      when AST::GcTypeInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(instr.gc_opcode.value)
-        writer.write_u32(instr.type_idx)
+        @uses_data_segments = true
+        fc(:data_drop, instruction.data_idx)
+      when AST::MemoryCopyInstruction then fc(:memory_copy, instruction.dest_mem, instruction.src_mem)
+      when AST::MemoryFillInstruction then fc(:memory_fill, instruction.mem_idx)
+      when AST::TableInitInstruction  then fc(:table_init, instruction.elem_idx, instruction.table_idx)
+      when AST::ElemDropInstruction   then fc(:elem_drop, instruction.elem_idx)
+      when AST::TableCopyInstruction  then fc(:table_copy, instruction.dest_table, instruction.src_table)
+      when AST::TableGrowInstruction  then fc(:table_grow, instruction.table_idx)
+      when AST::TableSizeInstruction  then fc(:table_size, instruction.table_idx)
+      when AST::TableFillInstruction  then fc(:table_fill, instruction.table_idx)
+      else                                 raise unsupported(instruction)
+      end
+    end
+
+    private def fc(opcode : AST::FcOpcode, *immediates : UInt32) : Nil
+      @writer.write_u32(opcode.value)
+      indices(*immediates)
+    end
+
+    private def fc(opcode : AST::FcOpcode) : Nil
+      @writer.write_u32(opcode.value)
+    end
+
+    private def encode_gc(instruction : AST::Instruction) : Nil
+      case instruction
+      when AST::GcSimpleInstruction then gc(instruction.gc_opcode)
+      when AST::GcTypeInstruction   then gc(instruction.gc_opcode, instruction.type_idx)
       when AST::GcStructFieldInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(instr.gc_opcode.value)
-        writer.write_u32(instr.type_idx)
-        writer.write_u32(instr.field_idx)
+        gc(instruction.gc_opcode, instruction.type_idx, instruction.field_idx)
       when AST::GcArrayNewFixedInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(AST::GcOpcode::ArrayNewFixed.value)
-        writer.write_u32(instr.type_idx)
-        writer.write_u32(instr.count)
+        gc(:array_new_fixed, instruction.type_idx, instruction.count)
       when AST::GcArraySegInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(instr.gc_opcode.value)
-        writer.write_u32(instr.type_idx)
-        writer.write_u32(instr.seg_idx)
+        @uses_data_segments ||= instruction.gc_opcode.array_new_data? || instruction.gc_opcode.array_init_data?
+        gc(instruction.gc_opcode, instruction.type_idx, instruction.seg_idx)
       when AST::GcArrayCopyInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(AST::GcOpcode::ArrayCopy.value)
-        writer.write_u32(instr.dst_type_idx)
-        writer.write_u32(instr.src_type_idx)
+        gc(:array_copy, instruction.dst_type_idx, instruction.src_type_idx)
       when AST::GcRefCastInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(instr.gc_opcode.value)
-        encode_heap_type(writer, instr.heap_type)
+        gc(instruction.gc_opcode)
+        @writer.write_heap_type(instruction.heap_type)
       when AST::GcBrOnCastInstruction
-        writer.write_byte(0xFB_u8)
-        writer.write_u32(instr.gc_opcode.value)
-        writer.write_byte(instr.flags)
-        writer.write_u32(instr.label_idx)
-        encode_heap_type(writer, instr.source_type)
-        encode_heap_type(writer, instr.target_type)
+        gc(instruction.gc_opcode)
+        source, target = instruction.source_type, instruction.target_type
+        @writer.write_byte((source.nullable? ? 1_u8 : 0_u8) | (target.nullable? ? 2_u8 : 0_u8))
+        indices(instruction.label_idx)
+        @writer.write_heap_type(source.heap_type)
+        @writer.write_heap_type(target.heap_type)
       else
-        raise "Unknown instruction type: #{instr.class}"
+        raise unsupported(instruction)
       end
     end
 
-    # Encode block instruction (block/loop)
-    private def encode_block(writer : Writer, instr : AST::BlockInstruction) : Nil
-      writer.write_byte(instr.opcode.value.to_u8)
-      encode_block_type(writer, instr.block_type)
-
-      instr.body.each do |body_instr|
-        encode_instruction(writer, body_instr)
-      end
-
-      writer.write_byte(AST::Opcode::End.value.to_u8)
+    private def gc(opcode : AST::GcOpcode, *immediates : UInt32) : Nil
+      @writer.write_u32(opcode.value)
+      indices(*immediates)
     end
 
-    # Encode if instruction
-    private def encode_if(writer : Writer, instr : AST::IfInstruction) : Nil
-      writer.write_byte(AST::Opcode::If.value.to_u8)
-      encode_block_type(writer, instr.block_type)
-
-      instr.then_body.each do |then_instr|
-        encode_instruction(writer, then_instr)
-      end
-
-      unless instr.else_body.empty?
-        writer.write_byte(AST::Opcode::Else.value.to_u8)
-        instr.else_body.each do |else_instr|
-          encode_instruction(writer, else_instr)
-        end
-      end
-
-      writer.write_byte(AST::Opcode::End.value.to_u8)
+    private def gc(opcode : AST::GcOpcode) : Nil
+      @writer.write_u32(opcode.value)
     end
 
-    # Encode block type
-    private def encode_block_type(writer : Writer, block_type : AST::BlockType) : Nil
-      case block_type.kind
-      when .empty?
-        writer.write_byte(0x40_u8)
-      when .value_type?
-        if vt = block_type.value_type
-          writer.write_value_type(vt)
-        end
-      when .type_index?
-        if idx = block_type.type_index
-          # Type index is encoded as signed LEB128
-          writer.write_byte(idx.to_u8)
-        end
-      end
-    end
-
-    # Encode br_table instruction
-    private def encode_br_table(writer : Writer, instr : AST::BrTableInstruction) : Nil
-      writer.write_byte(AST::Opcode::BrTable.value.to_u8)
-      writer.write_vector(instr.labels) { |label| writer.write_u32(label) }
-      writer.write_u32(instr.default_label)
-    end
-
-    # Encode select with types
-    private def encode_select_typed(writer : Writer, instr : AST::SelectTypedInstruction) : Nil
-      writer.write_byte(AST::Opcode::SelectTyped.value.to_u8)
-      writer.write_vector(instr.types) { |type| writer.write_value_type(type) }
-    end
-
-    # Encode memory argument (supports multi-memory and memory64)
-    private def encode_memarg(writer : Writer, memarg : AST::MemArg) : Nil
-      if memarg.mem_idx != 0
-        writer.write_u32(memarg.align | 0x40_u32)
-        writer.write_u32(memarg.mem_idx)
+    private def encode_simd(instruction : AST::Instruction) : Nil
+      case instruction
+      when AST::SimdInstruction then simd(instruction.simd_opcode)
+      when AST::SimdConstInstruction
+        simd(:v128_const)
+        @writer.write_bytes(instruction.bytes.to_slice)
+      when AST::SimdShuffleInstruction
+        simd(:i8x16_shuffle)
+        @writer.write_bytes(instruction.lanes.to_slice)
+      when AST::SimdLaneInstruction
+        simd(instruction.simd_opcode)
+        @writer.write_byte(instruction.lane)
+      when AST::SimdMemInstruction
+        simd(instruction.simd_opcode)
+        encode_memarg(instruction.memarg)
+      when AST::SimdMemLaneInstruction
+        simd(instruction.simd_opcode)
+        encode_memarg(instruction.memarg)
+        @writer.write_byte(instruction.lane)
       else
-        writer.write_u32(memarg.align)
+        raise unsupported(instruction)
       end
-      writer.write_u64(memarg.offset)
     end
 
-    # Encode memory instruction (load/store)
-    private def encode_memory_instr(writer : Writer, instr : AST::MemoryInstruction) : Nil
-      writer.write_byte(instr.opcode.value.to_u8)
-      encode_memarg(writer, instr.memarg)
+    private def simd(opcode : AST::SimdOpcode) : Nil
+      @writer.write_u32(opcode.value)
     end
 
-    # Encode a Wasm 3.0 heap type
-    private def encode_heap_type(writer : Writer, ht : Types::HeapType) : Nil
-      if at = ht.abstract_type
-        writer.write_byte(at.value)
-      elsif idx = ht.type_index
-        writer.write_i64(idx.to_i64)
+    # Bit 6 of the alignment announces an explicit memory index.
+    private def encode_memarg(memarg : AST::MemArg) : Nil
+      raise Error::ValidationError.new("Alignment 2**#{memarg.align} is too large") if memarg.align >= 0x40
+      if memarg.mem_idx == 0
+        indices(memarg.align)
+      else
+        indices(memarg.align | 0x40, memarg.mem_idx)
       end
+      @writer.write_u64(memarg.offset)
+    end
+
+    private def indices(*values : UInt32) : Nil
+      values.each { |value| @writer.write_u32(value) }
+    end
+
+    private def write_opcode(opcode : AST::Opcode) : Nil
+      @writer.write_byte(opcode.value.to_u8)
+    end
+
+    private def unsupported(instruction) : Error::ValidationError
+      Error::ValidationError.new("Cannot encode #{instruction.class}")
     end
   end
 end

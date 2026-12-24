@@ -3,8 +3,8 @@ require "../../spec_helper"
 describe "WebAssembly Binary Format Conformance (assert_malformed & roundtrip)" do
   describe "assert_malformed binary header and section checks" do
     it "rejects empty input and truncated magic" do
-      expect_raises(Exception) { Awsm::Binary::Parser.parse(Bytes.empty) }
-      expect_raises(Exception) { Awsm::Binary::Parser.parse(Bytes[0x00, 0x61, 0x73]) }
+      expect_raises(Awsm::Error::ParseError) { Awsm::Binary::Parser.parse(Bytes.empty) }
+      expect_raises(Awsm::Error::ParseError) { Awsm::Binary::Parser.parse(Bytes[0x00, 0x61, 0x73]) }
     end
 
     it "rejects invalid magic bytes" do
@@ -21,19 +21,19 @@ describe "WebAssembly Binary Format Conformance (assert_malformed & roundtrip)" 
 
     it "rejects truncated section payload" do
       # Type section (id=1) claiming length 10, but only 1 byte follows
-      expect_raises(Exception) do
+      expect_raises(Awsm::Error::ParseError) do
         Awsm::Binary::Parser.parse(Bytes[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x00])
       end
     end
 
     it "rejects unknown section IDs" do
-      expect_raises(Exception) do
+      expect_raises(Awsm::Error::ParseError) do
         Awsm::Binary::Parser.parse(Bytes[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x7f, 0x00])
       end
     end
 
     it "rejects truncated LEB128 integers" do
-      expect_raises(Exception) do
+      expect_raises(Awsm::Error::ParseError) do
         Awsm::Binary::Parser.parse(Bytes[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x80])
       end
     end
@@ -51,7 +51,6 @@ describe "WebAssembly Binary Format Conformance (assert_malformed & roundtrip)" 
       mod = Awsm::AST::Module.new
       ft = Awsm::Types::FuncType.new([Awsm::Types::ValueType::I32, Awsm::Types::ValueType::I32], [Awsm::Types::ValueType::I32])
       mod.types << ft
-      mod.function_types << 0_u32
       mod.memories << Awsm::Types::MemType.new(Awsm::Types::Limits.new(1_u32, 4_u32))
       mod.exports << Awsm::AST::Export.new("add", Awsm::Types::ExternalKind::Function, 0_u32)
       mod.functions << Awsm::AST::Function.new(

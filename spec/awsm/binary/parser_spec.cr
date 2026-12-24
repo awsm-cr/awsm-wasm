@@ -70,10 +70,10 @@ describe Awsm::Binary::Parser do
       mod = Awsm::Binary::Parser.parse(bytes)
       mod.types.size.should eq(1)
       mod.functions.size.should eq(1)
-      mod.function_types.size.should eq(1)
+      mod.functions.size.should eq(1)
 
       # Check function type
-      func_type = mod.types[0]
+      func_type = mod.types.func_type(0_u32)
       func_type.params.size.should eq(0)
       func_type.results.size.should eq(1)
       func_type.results[0].should eq(Awsm::Types::ValueType::I32)
