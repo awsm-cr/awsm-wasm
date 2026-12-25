@@ -1,15 +1,13 @@
-# Decodes and re-encodes modules for run.py. Reads one request per line:
+# Decodes and re-encodes modules for run.cr. Reads one request per line:
 #
 #   accept IN OUT   decode IN and write its re-encoding to OUT
 #   reject IN       decoding IN must raise an Awsm::Error::Base
 #
-# Prints a line for each request that fails, and "done COUNT" at the end.
+# Prints a line for each request that fails, and `DONE` and the request after each.
 require "../src/awsm-wasm"
 
-count = 0
 STDIN.each_line do |line|
   action, input, output = (line.split('\t') + [""])[0, 3]
-  count += 1
   begin
     mod = Awsm::Binary::Parser.parse(File.open(input, &.getb_to_end))
     if action == "reject"
@@ -25,5 +23,5 @@ STDIN.each_line do |line|
   rescue error
     puts "#{input}\tuntyped #{error.class}: #{error.message}"
   end
+  puts "DONE\t#{line}"
 end
-puts "done #{count}"
