@@ -8,6 +8,9 @@ module Awsm::Binary
   # cannot overflow the stack; it is limited to
   # `AST::Module::MAX_BLOCK_DEPTH`.
   class InstructionDecoder
+    # Set in the alignment of an atomic access whose ordering follows.
+    ORDERED = 0x10_u32
+
     # A block whose `end` has not been reached yet.
     private class Frame
       getter opcode : AST::Opcode
@@ -192,22 +195,41 @@ module Awsm::Binary
       if object_opcode = AST::AtomicObjectOpcode.from_value?(code)
         return decode_atomic_object(object_opcode)
       end
+      if wait_opcode = AST::WaitQueueOpcode.from_value?(code)
+        return AST::WaitQueueInstruction.new(wait_opcode, wait_opcode.place ? index : 0_u32, wait_opcode.struct_wait? ? index : 0_u32)
+      end
       opcode = AST::AtomicOpcode.from_value?(code) || raise unknown(0xFE, code)
-      return AST::AtomicPauseInstruction.new if opcode.pause?
-      return AST::AtomicMemInstruction.new(opcode, decode_memarg) unless opcode.atomic_fence?
-      raise Error::ParseError.new("zero byte expected") unless @reader.read_byte == 0
-      AST::AtomicFenceInstruction.new
+      case opcode.operation
+      when .pause?          then AST::AtomicPauseInstruction.new
+      when .publish?        then AST::PublishInstruction.new
+      when .fence?          then AST::AtomicFenceInstruction.new(decode_ordering(opcode.operation))
+      when .wait?, .notify? then AST::AtomicMemInstruction.new(opcode, decode_memarg)
+      else                       decode_atomic_access(opcode)
+      end
     end
 
-    private def decode_atomic_object(opcode : AST::AtomicObjectOpcode) : AST::Instruction
+    # An atomic access to memory. Its ordering is between the index of the memory and
+    # the offset, if bit 4 of the alignment announces one.
+    private def decode_atomic_access(opcode : AST::AtomicOpcode) : AST::Instruction
+      ordering = nil
+      memarg = decode_memarg(ORDERED) { ordering = decode_ordering(opcode.operation) }
+      AST::AtomicMemInstruction.new(opcode, memarg, ordering)
+    end
+
+    private def decode_ordering(operation : AST::AtomicOperation) : AST::MemoryOrdering
       flags = @reader.read_byte
       # Instructions that read and write have two orderings, which have to agree.
       read = flags
-      read, write = flags & 0xF, flags >> 4 if opcode.operation.read_modify_write?
+      read, write = flags & 0xF, flags >> 4 if operation.read_modify_write?
       ordering = AST::MemoryOrdering.from_value?(read)
       if ordering.nil? || (write && write != read)
         raise Error::ParseError.new("malformed memory ordering 0x#{flags.to_s(16)}")
       end
+      ordering
+    end
+
+    private def decode_atomic_object(opcode : AST::AtomicObjectOpcode) : AST::Instruction
+      ordering = decode_ordering(opcode.operation)
       AST::AtomicObjectInstruction.new(opcode, ordering, index, opcode.place.struct? ? index : 0_u32)
     end
 
@@ -224,10 +246,16 @@ module Awsm::Binary
     end
 
     private def decode_memarg : AST::MemArg
+      decode_memarg(0_u32) { }
+    end
+
+    # Yields after the index of the memory if any of the bits in *special* is set.
+    private def decode_memarg(special : UInt32, & : ->) : AST::MemArg
       flags = @reader.read_u32
       raise Error::ParseError.new("malformed memop flags") if flags >= 0x80
       memory = flags >= 0x40 ? index : 0_u32
-      AST::MemArg.new(flags & 0x3F, @reader.read_u64, memory)
+      yield if flags & special != 0
+      AST::MemArg.new(flags & 0x3F & ~special, @reader.read_u64, memory)
     end
 
     private def index : UInt32

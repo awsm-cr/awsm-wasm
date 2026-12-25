@@ -3,12 +3,14 @@ require "./writer"
 module Awsm::Binary
   # Type encodings.
   class Writer
-    # Writes a value type, using the one-byte form where there is one.
+    # Writes a value type, using the one-byte form where there is one. References to
+    # what is shared could leave out the first of three bytes, but V8 and Binaryen do
+    # not read that.
     def write_value_type(type : Types::ValueType) : Nil
       ref = type.ref_type
       if ref.nil?
         write_byte(type.to_byte)
-      elsif ref.nullable? && ref.heap_type.abstract?
+      elsif ref.nullable? && ref.heap_type.abstract? && !ref.heap_type.sharedness.try(&.shared?)
         write_heap_type(ref.heap_type)
       else
         write_byte(ref.nullable? ? 0x63_u8 : 0x64_u8)
@@ -103,7 +105,8 @@ module Awsm::Binary
     # Writes a global type.
     def write_global_type(type : Types::GlobalType) : Nil
       write_value_type(type.value_type)
-      write_byte((type.mutable ? 1_u8 : 0_u8) | (type.shared? ? 2_u8 : 0_u8))
+      thread_local = type.thread_local? ? AST::ProvisionalEncoding::THREAD_LOCAL : 0_u8
+      write_byte((type.mutable ? 1_u8 : 0_u8) | (type.shared? ? 2_u8 : 0_u8) | thread_local)
     end
 
     # Writes a tag type.

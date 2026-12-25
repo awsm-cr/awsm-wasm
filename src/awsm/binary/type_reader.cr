@@ -6,6 +6,8 @@ module Awsm::Binary
     # Set in the flags of the limits of shared memories and tables, and in the
     # mutability of shared globals.
     private SHARED = 0x02_u8
+    # Set in the mutability of globals of which every thread has its own.
+    private THREAD_LOCAL = AST::ProvisionalEncoding::THREAD_LOCAL
     # Precedes shared abstract heap types and shared composite types.
     private SHARED_PREFIX = 0x65_u8
 
@@ -152,7 +154,9 @@ module Awsm::Binary
     def read_global_type : Types::GlobalType
       value_type = read_value_type
       flags = read_byte
-      Types::GlobalType.new(value_type, mutability(flags & ~SHARED), shared: flags & SHARED != 0)
+      shared, thread_local = flags & SHARED != 0, flags & THREAD_LOCAL != 0
+      raise Error::ParseError.new("malformed mutability") if shared && thread_local
+      Types::GlobalType.new(value_type, mutability(flags & ~(SHARED | THREAD_LOCAL)), shared, thread_local)
     end
 
     # Reads a tag type.

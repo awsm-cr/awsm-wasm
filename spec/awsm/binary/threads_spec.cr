@@ -42,6 +42,7 @@ describe "Threads" do
       code = case opcode
              when .atomic_fence? then Bytes[0xfe, 0x03, 0x00]
              when .pause?        then Bytes[0xfe, 0x04]
+             when .publish?      then Bytes[0xfe, 0x0f]
              else                     Bytes[0xfe, opcode.value, 0x02, 0x05]
              end
       bytes = threads_module(SHARED, code)
@@ -51,6 +52,7 @@ describe "Threads" do
         instruction.atomic_opcode.should eq opcode
         {instruction.memarg.align, instruction.memarg.offset}.should eq({2, 5})
       else
+        opcode.publish?.should eq instruction.is_a?(Awsm::AST::PublishInstruction)
         opcode.pause?.should eq instruction.is_a?(Awsm::AST::AtomicPauseInstruction)
         opcode.atomic_fence?.should eq instruction.is_a?(Awsm::AST::AtomicFenceInstruction)
       end
@@ -59,11 +61,11 @@ describe "Threads" do
   end
 
   it "rejects unknown atomic instructions, and a fence of another kind" do
-    [Bytes[0xfe, 0x05, 0x00], Bytes[0xfe, 0x72, 0x00, 0x00], Bytes[0xfe, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x00]].each do |code|
+    [Bytes[0xfe, 0x0d, 0x00], Bytes[0xfe, 0x72, 0x00, 0x00], Bytes[0xfe, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x00]].each do |code|
       expect_raises(Awsm::Error::ParseError) { Awsm::Binary::Parser.parse(threads_module(SHARED, code)) }
     end
-    expect_raises(Awsm::Error::ParseError, "zero byte expected") do
-      Awsm::Binary::Parser.parse(threads_module(SHARED, Bytes[0xfe, 0x03, 0x01]))
+    expect_raises(Awsm::Error::ParseError, "malformed memory ordering") do
+      Awsm::Binary::Parser.parse(threads_module(SHARED, Bytes[0xfe, 0x03, 0x02]))
     end
   end
 end

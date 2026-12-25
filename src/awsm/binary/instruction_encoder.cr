@@ -1,9 +1,12 @@
 require "./type_writer"
+require "./instruction_decoder"
 
 module Awsm::Binary
   # :nodoc:
   # Encodes instruction sequences.
   class InstructionEncoder
+    private ORDERED = InstructionDecoder::ORDERED
+
     # Whether any encoded instruction refers to a data segment, which requires
     # a data count section.
     getter? uses_data_segments = false
@@ -184,21 +187,37 @@ module Awsm::Binary
     private def encode_atomic(instruction : AST::Instruction) : Nil
       case instruction
       when AST::AtomicMemInstruction
-        @writer.write_u32(instruction.atomic_opcode.value)
-        encode_memarg(instruction.memarg)
+        opcode, ordering = instruction.atomic_opcode, instruction.ordering
+        @writer.write_u32(opcode.value)
+        if ordering
+          encode_memarg(instruction.memarg, ORDERED) { encode_ordering(ordering, opcode.operation) }
+        else
+          encode_memarg(instruction.memarg)
+        end
       when AST::AtomicFenceInstruction
         @writer.write_u32(AST::AtomicOpcode::AtomicFence.value)
-        @writer.write_byte(0_u8)
+        encode_ordering(instruction.ordering, :fence)
       when AST::AtomicPauseInstruction then @writer.write_u32(AST::AtomicOpcode::Pause.value)
       when AST::AtomicObjectInstruction
-        opcode, ordering = instruction.object_opcode, instruction.ordering.value
+        opcode = instruction.object_opcode
         @writer.write_u32(opcode.value)
-        @writer.write_byte(opcode.operation.read_modify_write? ? ordering | ordering << 4 : ordering)
+        encode_ordering(instruction.ordering, opcode.operation)
         indices(instruction.index)
         indices(instruction.field_idx) if opcode.place.struct?
+      when AST::PublishInstruction then @writer.write_u32(AST::AtomicOpcode::Publish.value)
+      when AST::WaitQueueInstruction
+        opcode = instruction.wait_opcode
+        @writer.write_u32(opcode.value)
+        indices(instruction.index) if opcode.place
+        indices(instruction.field_idx) if opcode.struct_wait?
       else
         raise unsupported(instruction)
       end
+    end
+
+    # Instructions that read and write say both orderings.
+    private def encode_ordering(ordering : AST::MemoryOrdering, operation : AST::AtomicOperation) : Nil
+      @writer.write_byte(operation.read_modify_write? ? ordering.value * 0x11_u8 : ordering.value)
     end
 
     private def simd(opcode : AST::SimdOpcode) : Nil
@@ -207,12 +226,18 @@ module Awsm::Binary
 
     # Bit 6 of the alignment announces an explicit memory index.
     private def encode_memarg(memarg : AST::MemArg) : Nil
-      raise Error::ValidationError.new("Alignment 2**#{memarg.align} is too large") if memarg.align >= 0x40
+      encode_memarg(memarg, 0_u32) { }
+    end
+
+    # Sets the *special* bits too, and yields after the index of the memory.
+    private def encode_memarg(memarg : AST::MemArg, special : UInt32, & : ->) : Nil
+      raise Error::ValidationError.new("Alignment 2**#{memarg.align} is too large") if memarg.align >= 0x40 || memarg.align & special != 0
       if memarg.mem_idx == 0
-        indices(memarg.align)
+        indices(memarg.align | special)
       else
-        indices(memarg.align | 0x40, memarg.mem_idx)
+        indices(memarg.align | special | 0x40, memarg.mem_idx)
       end
+      yield
       @writer.write_u64(memarg.offset)
     end
 
