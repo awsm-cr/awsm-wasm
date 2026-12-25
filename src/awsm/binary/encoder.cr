@@ -1,5 +1,6 @@
 require "./instruction_encoder"
 
+# The binary format of core modules. See `Binary::Parser` and `Binary::Encoder`.
 module Awsm::Binary
   # Encodes modules in the WebAssembly binary format.
   #

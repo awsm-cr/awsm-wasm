@@ -1,8 +1,8 @@
 require "./instruction_decoder"
 
 module Awsm::Binary
-  # Decodes the contents of the non-custom sections into a module.
   # :nodoc:
+  # Decodes the contents of the non-custom sections into a module.
   class SectionDecoder
     # Most locals a function may declare, the limit all major engines share.
     # Without it a few bytes could demand gigabytes of memory.

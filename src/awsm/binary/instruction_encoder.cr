@@ -1,8 +1,8 @@
 require "./type_writer"
 
 module Awsm::Binary
-  # Encodes instruction sequences.
   # :nodoc:
+  # Encodes instruction sequences.
   class InstructionEncoder
     # Whether any encoded instruction refers to a data segment, which requires
     # a data count section.

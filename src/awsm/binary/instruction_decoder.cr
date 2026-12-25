@@ -1,12 +1,12 @@
 require "./type_reader"
 
 module Awsm::Binary
+  # :nodoc:
   # Decodes instruction sequences.
   #
   # Nested blocks are tracked on the heap, so deep nesting in untrusted input
   # cannot overflow the stack; it is limited to
   # `AST::Module::MAX_BLOCK_DEPTH`.
-  # :nodoc:
   class InstructionDecoder
     # A block whose `end` has not been reached yet.
     private class Frame
