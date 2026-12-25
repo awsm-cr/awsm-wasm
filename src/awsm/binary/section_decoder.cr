@@ -7,6 +7,8 @@ module Awsm::Binary
     # Most locals a function may declare, the limit all major engines share.
     # Without it a few bytes could demand gigabytes of memory.
     MAX_LOCALS = 50_000
+    # Most bytes a function body may have, another shared limit.
+    MAX_BODY_SIZE = 7_654_321
 
     @data_count : UInt32?
     @function_types = [] of UInt32
@@ -114,7 +116,9 @@ module Awsm::Binary
       functions = reader.read_vector do
         type = @function_types[index]? || raise Error::ParseError.new("function and code section have inconsistent lengths")
         index += 1
-        decode_function(reader.read_sized, type)
+        contents = reader.read_sized
+        raise Error::ParseError.new("function body too large") if contents.remaining > MAX_BODY_SIZE
+        decode_function(contents, type)
       end
       @module.functions.concat(functions)
     end

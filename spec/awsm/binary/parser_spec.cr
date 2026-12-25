@@ -136,3 +136,15 @@ describe Awsm::Binary::Parser do
     end
   end
 end
+
+describe "Limits of the binary format" do
+  it "bounds the size of a function body" do
+    io = IO::Memory.new
+    io.write(Bytes[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10])
+    Awsm::Binary::Writer.new(io).write_sized do |section|
+      section.write_u32(1_u32)
+      section.write_sized(&.write_bytes(Bytes.new(7_654_322)))
+    end
+    expect_raises(Awsm::Error::ParseError, "function body too large") { Awsm::Binary::Parser.parse(io.to_slice) }
+  end
+end
