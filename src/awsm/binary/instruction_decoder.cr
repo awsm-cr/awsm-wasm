@@ -42,6 +42,7 @@ module Awsm::Binary
     # Collects where each instruction starts in *offsets*, except for `else` and
     # `end`.
     def initialize(@reader : Reader, @offsets : Array(UInt32)? = nil)
+      @work = Work.current?
     end
 
     # Decodes instructions up to and including the final `end`.
@@ -49,6 +50,7 @@ module Awsm::Binary
       frames = [] of Frame
       outermost = body = [] of AST::Instruction
       loop do
+        @work.try(&.spend(1))
         start = @reader.position
         opcode = read_opcode
         @offsets.try(&.push(start.to_u32)) unless opcode.end? || opcode.else?

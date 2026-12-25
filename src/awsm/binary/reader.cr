@@ -123,6 +123,7 @@ module Awsm::Binary
       # Rejecting impossible counts up front keeps allocation proportional to
       # the input.
       raise Error::UnexpectedEnd.new("vector") if count > remaining
+      Work.spend(count)
       Array(T).new(count.to_i32) { yield }
     end
   end

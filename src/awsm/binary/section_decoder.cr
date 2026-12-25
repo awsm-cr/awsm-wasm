@@ -7,10 +7,16 @@ module Awsm::Binary
     # Most locals a function may declare, the limit all major engines share.
     # Without it a few bytes could demand gigabytes of memory.
     MAX_LOCALS = 50_000
+    # Most locals that all functions may declare, plus some for every byte of the
+    # code section. Ordinary functions use most of theirs, which takes two bytes
+    # each time.
+    MAX_TOTAL_LOCALS = 1_000_000_u64
+    private LOCALS_PER_BYTE  =             4
     # Most bytes a function body may have, another shared limit.
     MAX_BODY_SIZE = 7_654_321
 
     @data_count : UInt32?
+    @locals_left = 0_u64
     @function_types = [] of UInt32
 
     def initialize(@module : AST::Module)
@@ -116,6 +122,7 @@ module Awsm::Binary
 
     private def decode_code(reader) : Nil
       index = 0
+      @locals_left = MAX_TOTAL_LOCALS + reader.remaining.to_u64 * LOCALS_PER_BYTE
       functions = reader.read_vector do
         type = @function_types[index]? || raise Error::ParseError.new("function and code section have inconsistent lengths")
         index += 1
@@ -132,10 +139,12 @@ module Awsm::Binary
       reader.read_u32.times do
         count = reader.read_u32
         declared += count
-        raise Error::ParseError.new("too many locals") if declared > MAX_LOCALS
+        raise Error::ParseError.new("too many locals") if declared > MAX_LOCALS || declared > @locals_left
         type_of_locals = reader.read_value_type
         count.times { locals << type_of_locals }
       end
+      @locals_left -= declared
+      Work.spend(declared // 16)
       decoder = InstructionDecoder.new(reader)
       body = decoder.decode_expression
       raise Error::ParseError.new("function body size mismatch") unless reader.eof?
