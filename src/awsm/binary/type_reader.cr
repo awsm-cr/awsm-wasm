@@ -3,15 +3,20 @@ require "./reader"
 module Awsm::Binary
   # Type encodings.
   class Reader
-    # Set in the flags of the limits of shared memory.
+    # Set in the flags of the limits of shared memories and tables, and in the
+    # mutability of shared globals.
     private SHARED = 0x02_u8
+    # Precedes shared abstract heap types and shared composite types.
+    private SHARED_PREFIX = 0x65_u8
 
     # Reads a value type.
     def read_value_type : Types::ValueType
       case byte = read_byte
       when 0x63 then Types::ValueType.ref(read_heap_type, nullable: true)
       when 0x64 then Types::ValueType.ref(read_heap_type, nullable: false)
-      else           Types::ValueType.from_byte(byte)
+      when SHARED_PREFIX
+        Types::ValueType.ref(read_abstract_type(:shared))
+      else Types::ValueType.from_byte(byte)
       end
     end
 
@@ -24,12 +29,19 @@ module Awsm::Binary
 
     # Reads a heap type.
     def read_heap_type : Types::HeapType
-      if negative_byte?(peek_byte)
-        type = Types::AbstractHeapType.from_value?(read_byte) || raise Error::ParseError.new("malformed heap type")
-        Types::HeapType.abstract(type)
+      if peek_byte == SHARED_PREFIX
+        read_byte
+        read_abstract_type(:shared)
+      elsif negative_byte?(peek_byte)
+        read_abstract_type(:unshared)
       else
         Types::HeapType.concrete(read_type_index)
       end
+    end
+
+    private def read_abstract_type(sharedness : Types::Sharedness) : Types::HeapType
+      type = Types::AbstractHeapType.from_value?(read_byte) || raise Error::ParseError.new("malformed heap type")
+      Types::HeapType.abstract(type, sharedness)
     end
 
     # Reads the type of a structured control instruction.
@@ -72,6 +84,13 @@ module Awsm::Binary
       Types::FieldType.new(storage, read_mutability)
     end
 
+    # Reads a function, struct or array type, and whether it is shared.
+    private def read_shared_type : {Types::CompositeType, Bool}
+      return {read_composite_type, false} unless peek_byte == SHARED_PREFIX
+      read_byte
+      {read_composite_type, true}
+    end
+
     # Reads a function, struct or array type.
     def read_composite_type : Types::CompositeType
       case byte = read_byte
@@ -85,10 +104,14 @@ module Awsm::Binary
     # Reads a type definition.
     def read_sub_type : Types::SubType
       final = peek_byte != 0x50
-      return Types::SubType.new(read_composite_type) unless final == false || peek_byte == 0x4F
+      if final && peek_byte != 0x4F
+        composite, shared = read_shared_type
+        return Types::SubType.new(composite, shared: shared)
+      end
       read_byte
       super_types = read_vector { read_u32 }
-      Types::SubType.new(read_composite_type, final, super_types)
+      composite, shared = read_shared_type
+      Types::SubType.new(composite, final, super_types, shared)
     end
 
     # Reads a recursion group.
@@ -121,12 +144,15 @@ module Awsm::Binary
     # Reads a table type.
     def read_table_type : Types::TableType
       elem_type = read_ref_type
-      Types::TableType.new(read_limits, elem_type)
+      flags = read_byte
+      Types::TableType.new(read_limits(flags & ~SHARED), elem_type, shared: flags & SHARED != 0)
     end
 
     # Reads a global type.
     def read_global_type : Types::GlobalType
-      Types::GlobalType.new(read_value_type, read_mutability)
+      value_type = read_value_type
+      flags = read_byte
+      Types::GlobalType.new(value_type, mutability(flags & ~SHARED), shared: flags & SHARED != 0)
     end
 
     # Reads a tag type.
@@ -136,7 +162,11 @@ module Awsm::Binary
     end
 
     private def read_mutability : Bool
-      case read_byte
+      mutability(read_byte)
+    end
+
+    private def mutability(flags : UInt8) : Bool
+      case flags
       when 0 then false
       when 1 then true
       else        raise Error::ParseError.new("malformed mutability")

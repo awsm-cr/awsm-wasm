@@ -80,10 +80,12 @@ module Awsm::Binary
 
     # The low bits of the leading flags select the variant: bit 0 means "not
     # active", bit 1 means "explicit table" or "declarative", and bit 2 means
-    # that elements are expressions instead of function indices.
+    # that elements are expressions instead of function indices. Bit 3 marks a
+    # shared segment.
     private def decode_element(reader) : AST::Element
       flags = reader.read_u32
-      raise Error::ParseError.new("malformed element segment kind") if flags > 7
+      raise Error::ParseError.new("malformed element segment kind") if flags > 15
+      shared = flags.bit(3) == 1
       expressions = flags.bit(2) == 1
       explicit = flags & 3 != 0
       mode = AST::Element::Mode::Active
@@ -93,17 +95,18 @@ module Awsm::Binary
         table = explicit ? reader.read_u32 : 0_u32
         offset = decode_expression(reader)
       end
-      type = decode_element_type(reader, expressions, explicit)
+      type = decode_element_type(reader, expressions, explicit, shared)
       init = expressions ? reader.read_vector { decode_expression(reader) } : reader.read_vector { decode_function_element(reader) }
-      AST::Element.new(mode, table, offset, type, init)
+      AST::Element.new(mode, table, offset, type, init, shared)
     end
 
-    private def decode_element_type(reader, expressions : Bool, explicit : Bool) : Types::ValueType
+    private def decode_element_type(reader, expressions : Bool, explicit : Bool, shared : Bool) : Types::ValueType
+      sharedness = shared ? Types::Sharedness::Shared : Types::Sharedness::Unshared
       if expressions
-        explicit ? reader.read_ref_type : Types::ValueType::FuncRef
+        explicit ? reader.read_ref_type : Types::ValueType.ref(Types::AbstractHeapType::Func, sharedness: sharedness)
       else
         raise Error::ParseError.new("malformed element kind") if explicit && reader.read_byte != 0
-        Types::ValueType.ref(Types::AbstractHeapType::Func, nullable: false)
+        Types::ValueType.ref(Types::AbstractHeapType::Func, false, sharedness)
       end
     end
 
@@ -144,13 +147,15 @@ module Awsm::Binary
 
     private def decode_data(reader) : AST::Data
       flags = reader.read_u32
-      case flags
+      # As in element segments.
+      shared = flags.bit(3) == 1
+      case flags & ~8_u32
       when 0, 2
-        memory = flags == 2 ? reader.read_u32 : 0_u32
+        memory = flags.bit(1) == 1 ? reader.read_u32 : 0_u32
         offset = decode_expression(reader)
-        AST::Data.active(memory, offset, reader.read_bytes(reader.read_u32))
+        AST::Data.active(memory, offset, reader.read_bytes(reader.read_u32), shared)
       when 1
-        AST::Data.passive(reader.read_bytes(reader.read_u32))
+        AST::Data.passive(reader.read_bytes(reader.read_u32), shared)
       else
         raise Error::ParseError.new("malformed data segment kind")
       end

@@ -189,6 +189,13 @@ module Awsm::Binary
       when AST::AtomicFenceInstruction
         @writer.write_u32(AST::AtomicOpcode::AtomicFence.value)
         @writer.write_byte(0_u8)
+      when AST::AtomicPauseInstruction then @writer.write_u32(AST::AtomicOpcode::Pause.value)
+      when AST::AtomicObjectInstruction
+        opcode, ordering = instruction.object_opcode, instruction.ordering.value
+        @writer.write_u32(opcode.value)
+        @writer.write_byte(opcode.operation.read_modify_write? ? ordering | ordering << 4 : ordering)
+        indices(instruction.index)
+        indices(instruction.field_idx) if opcode.place.struct?
       else
         raise unsupported(instruction)
       end

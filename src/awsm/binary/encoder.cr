@@ -114,14 +114,14 @@ module Awsm::Binary
     # forms without a type only exist for active segments of table 0.
     private def encode_element(writer : Writer, element : AST::Element) : Nil
       functions = function_indices(element)
-      default_type = functions ? Types::ValueType.ref(Types::AbstractHeapType::Func, false) : Types::ValueType::FuncRef
+      default_type = function_type(element, nullable: functions.nil?)
       table = element.table_idx || 0_u32
       flags = case element.mode
               in .active?      then table == 0 && element.elem_type == default_type ? 0_u32 : 2_u32
               in .passive?     then 1_u32
               in .declarative? then 3_u32
               end
-      writer.write_u32(functions ? flags : flags | 4)
+      writer.write_u32(flags | (functions ? 0 : 4) | (element.shared? ? 8 : 0))
       writer.write_u32(table) if flags == 2
       if element.mode.active?
         offset = element.offset || raise Error::ValidationError.new("Active element segment has no offset")
@@ -137,9 +137,15 @@ module Awsm::Binary
       end
     end
 
+    # The type of the functions in an element segment without an explicit one.
+    private def function_type(element : AST::Element, nullable : Bool) : Types::ValueType
+      sharedness = element.shared? ? Types::Sharedness::Shared : Types::Sharedness::Unshared
+      Types::ValueType.ref(Types::AbstractHeapType::Func, nullable, sharedness)
+    end
+
     # The functions an element segment lists if it can use the compact form.
     private def function_indices(element : AST::Element) : Array(UInt32)?
-      return unless element.elem_type == Types::ValueType.ref(Types::AbstractHeapType::Func, false)
+      return unless element.elem_type == function_type(element, nullable: false)
       element.init.map do |init|
         reference = init.first?.as?(AST::RefFuncInstruction)
         return unless reference && init.size == 1
@@ -169,10 +175,11 @@ module Awsm::Binary
 
     private def encode_data(writer : Writer, data : AST::Data) : Nil
       memory = data.mem_idx || 0_u32
+      shared = data.shared? ? 8_u32 : 0_u32
       if data.mode.passive?
-        writer.write_u32(1_u32)
+        writer.write_u32(1_u32 | shared)
       else
-        writer.write_u32(memory == 0 ? 0_u32 : 2_u32)
+        writer.write_u32((memory == 0 ? 0_u32 : 2_u32) | shared)
         writer.write_u32(memory) unless memory == 0
         encode_expression(writer, data.offset || raise Error::ValidationError.new("Active data segment has no offset"))
       end

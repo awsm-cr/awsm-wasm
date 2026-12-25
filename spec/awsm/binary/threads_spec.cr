@@ -30,15 +30,20 @@ describe "Threads" do
     {type.shared?, type.limits.max}.should eq({true, nil})
   end
 
-  it "rejects unknown flags, and shared tables" do
+  it "rejects unknown flags" do
     expect_raises(Awsm::Error::ParseError) { Awsm::Binary::Parser.parse(threads_module(Bytes[0x0b, 0x01, 0x02], Bytes.empty)) }
-    table = Bytes[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x05, 0x01, 0x70, 0x03, 0x01, 0x02]
+    # Of tables too, whose flag 2 is the shared-everything-threads proposal's.
+    table = Bytes[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x05, 0x01, 0x70, 0x0b, 0x01, 0x02]
     expect_raises(Awsm::Error::ParseError) { Awsm::Binary::Parser.parse(table) }
   end
 
   it "reads and writes every atomic instruction" do
     Awsm::AST::AtomicOpcode.each do |opcode|
-      code = opcode.atomic_fence? ? Bytes[0xfe, 0x03, 0x00] : Bytes[0xfe, opcode.value, 0x02, 0x05]
+      code = case opcode
+             when .atomic_fence? then Bytes[0xfe, 0x03, 0x00]
+             when .pause?        then Bytes[0xfe, 0x04]
+             else                     Bytes[0xfe, opcode.value, 0x02, 0x05]
+             end
       bytes = threads_module(SHARED, code)
       mod = Awsm::Binary::Parser.parse(bytes)
       case instruction = mod.functions.first.body.first
@@ -46,14 +51,15 @@ describe "Threads" do
         instruction.atomic_opcode.should eq opcode
         {instruction.memarg.align, instruction.memarg.offset}.should eq({2, 5})
       else
-        instruction.should be_a(Awsm::AST::AtomicFenceInstruction)
+        opcode.pause?.should eq instruction.is_a?(Awsm::AST::AtomicPauseInstruction)
+        opcode.atomic_fence?.should eq instruction.is_a?(Awsm::AST::AtomicFenceInstruction)
       end
       Awsm::Binary::Encoder.encode(mod).should eq bytes
     end
   end
 
   it "rejects unknown atomic instructions, and a fence of another kind" do
-    [Bytes[0xfe, 0x04, 0x00], Bytes[0xfe, 0x4f, 0x00, 0x00], Bytes[0xfe, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x00]].each do |code|
+    [Bytes[0xfe, 0x05, 0x00], Bytes[0xfe, 0x72, 0x00, 0x00], Bytes[0xfe, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x00]].each do |code|
       expect_raises(Awsm::Error::ParseError) { Awsm::Binary::Parser.parse(threads_module(SHARED, code)) }
     end
     expect_raises(Awsm::Error::ParseError, "zero byte expected") do

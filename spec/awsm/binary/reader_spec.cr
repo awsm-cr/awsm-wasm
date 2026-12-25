@@ -177,7 +177,7 @@ describe Awsm::Binary::Reader do
       "ref_type"    => Bytes[0x7F],
       "value_type"  => Bytes[0x40],
       "limits"      => Bytes[2, 0],
-      "global_type" => Bytes[0x7F, 2],
+      "global_type" => Bytes[0x7F, 4],
       "tag_type"    => Bytes[1, 0],
       "sub_type"    => Bytes[0x5D],
       "block_type"  => Bytes[0xC0, 0x7F],

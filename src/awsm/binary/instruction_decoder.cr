@@ -157,7 +157,8 @@ module Awsm::Binary
       in .ref_test?, .ref_test_null?, .ref_cast?, .ref_cast_null?
         AST::GcRefCastInstruction.new(opcode, @reader.read_heap_type)
       in .br_on_cast?, .br_on_cast_fail? then decode_br_on_cast(opcode)
-      in .array_len?, .any_convert_extern?, .extern_convert_any?, .ref_i31?, .i31_get_s?, .i31_get_u?
+      in .array_len?, .any_convert_extern?, .extern_convert_any?, .ref_i31?, .i31_get_s?, .i31_get_u?,
+         .ref_i31_shared?
         AST::GcSimpleInstruction.new(opcode)
       end
     end
@@ -186,10 +187,26 @@ module Awsm::Binary
 
     private def decode_atomic : AST::Instruction
       code = @reader.read_u32
+      if object_opcode = AST::AtomicObjectOpcode.from_value?(code)
+        return decode_atomic_object(object_opcode)
+      end
       opcode = AST::AtomicOpcode.from_value?(code) || raise unknown(0xFE, code)
+      return AST::AtomicPauseInstruction.new if opcode.pause?
       return AST::AtomicMemInstruction.new(opcode, decode_memarg) unless opcode.atomic_fence?
       raise Error::ParseError.new("zero byte expected") unless @reader.read_byte == 0
       AST::AtomicFenceInstruction.new
+    end
+
+    private def decode_atomic_object(opcode : AST::AtomicObjectOpcode) : AST::Instruction
+      flags = @reader.read_byte
+      # Instructions that read and write have two orderings, which have to agree.
+      read = flags
+      read, write = flags & 0xF, flags >> 4 if opcode.operation.read_modify_write?
+      ordering = AST::MemoryOrdering.from_value?(read)
+      if ordering.nil? || (write && write != read)
+        raise Error::ParseError.new("malformed memory ordering 0x#{flags.to_s(16)}")
+      end
+      AST::AtomicObjectInstruction.new(opcode, ordering, index, opcode.place.struct? ? index : 0_u32)
     end
 
     private def sixteen_bytes : StaticArray(UInt8, 16)

@@ -6,8 +6,10 @@ module Awsm::Binary
     # Writes a value type, using the one-byte form where there is one.
     def write_value_type(type : Types::ValueType) : Nil
       ref = type.ref_type
-      if ref.nil? || (ref.nullable? && ref.heap_type.abstract?)
+      if ref.nil?
         write_byte(type.to_byte)
+      elsif ref.nullable? && ref.heap_type.abstract?
+        write_heap_type(ref.heap_type)
       else
         write_byte(ref.nullable? ? 0x63_u8 : 0x64_u8)
         write_heap_type(ref.heap_type)
@@ -16,7 +18,9 @@ module Awsm::Binary
 
     # Writes a heap type.
     def write_heap_type(type : Types::HeapType) : Nil
-      write_i64(type.code)
+      return write_i64(type.code) unless abstract_type = type.abstract_type
+      write_byte(0x65_u8) if type.sharedness.try(&.shared?)
+      write_byte(abstract_type.value)
     end
 
     # Writes the type of a structured control instruction.
@@ -64,6 +68,7 @@ module Awsm::Binary
         write_byte(type.final? ? 0x4F_u8 : 0x50_u8)
         write_vector(type.super_types) { |index| write_u32(index) }
       end
+      write_byte(0x65_u8) if type.shared?
       write_composite_type(type.composite)
     end
 
@@ -74,7 +79,7 @@ module Awsm::Binary
       write_vector(types) { |type| write_sub_type(type) }
     end
 
-    # Writes memory or table limits. Bit 1 of the flags marks memory as *shared*.
+    # Writes memory or table limits. Bit 1 of the flags marks either as *shared*.
     def write_limits(limits : Types::Limits, shared : Bool = false) : Nil
       flags = limits.max ? 1_u8 : 0_u8
       flags |= 2 if shared
@@ -92,13 +97,13 @@ module Awsm::Binary
     # Writes a table type.
     def write_table_type(type : Types::TableType) : Nil
       write_value_type(type.elem_type)
-      write_limits(type.limits)
+      write_limits(type.limits, type.shared?)
     end
 
     # Writes a global type.
     def write_global_type(type : Types::GlobalType) : Nil
       write_value_type(type.value_type)
-      write_mutability(type.mutable)
+      write_byte((type.mutable ? 1_u8 : 0_u8) | (type.shared? ? 2_u8 : 0_u8))
     end
 
     # Writes a tag type.
