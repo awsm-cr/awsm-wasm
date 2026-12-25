@@ -50,7 +50,7 @@ describe "Shared everything" do
     mod.tables[0].table_type.shared?.should be_true
     mod.tables[0].table_type.elem_type.should eq T::ValueType.ref(T::AbstractHeapType::Func, sharedness: SHARED)
     mod.globals.map { |global| {global.global_type.shared?, global.global_type.mutable} }.should eq [{true, false}, {true, true}]
-    {6, 7, 8, 0x82}.each do |flags|
+    {4, 5, 10, 11, 16, 0x82}.each do |flags|
       expect_raises(Awsm::Error::ParseError, "malformed mutability") do
         Awsm::Binary::Parser.parse(sections({6, Bytes[1, 0x7f, flags, 0x41, 0, 0x0b]}))
       end
@@ -88,7 +88,7 @@ describe "Shared everything" do
   end
 
   it "reads and writes thread-local globals" do
-    mod = parse(sections({6, Bytes[2, 0x7f, 4, 0x41, 0, 0x0b, 0x7f, 5, 0x41, 0, 0x0b]}))
+    mod = parse(sections({6, Bytes[2, 0x7f, 8, 0x41, 0, 0x0b, 0x7f, 9, 0x41, 0, 0x0b]}))
     mod.globals.map { |global| {global.global_type.thread_local?, global.global_type.mutable, global.global_type.shared?} }
       .should eq [{true, false, false}, {true, true, false}]
   end
