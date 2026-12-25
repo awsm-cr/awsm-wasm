@@ -74,9 +74,10 @@ module Awsm::Binary
       write_vector(types) { |type| write_sub_type(type) }
     end
 
-    # Writes memory or table limits.
-    def write_limits(limits : Types::Limits) : Nil
+    # Writes memory or table limits. Bit 1 of the flags marks memory as *shared*.
+    def write_limits(limits : Types::Limits, shared : Bool = false) : Nil
       flags = limits.max ? 1_u8 : 0_u8
+      flags |= 2 if shared
       flags |= 4 if limits.memory64?
       write_byte(flags)
       write_u64(limits.min)
@@ -85,7 +86,7 @@ module Awsm::Binary
 
     # Writes a memory type.
     def write_mem_type(type : Types::MemType) : Nil
-      write_limits(type.limits)
+      write_limits(type.limits, type.shared?)
     end
 
     # Writes a table type.

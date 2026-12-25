@@ -29,10 +29,11 @@ module Awsm::Binary
       else
         write_opcode(instruction.opcode)
         case instruction.opcode
-        when .gc_prefix?   then encode_gc(instruction)
-        when .fc_prefix?   then encode_fc(instruction)
-        when .simd_prefix? then encode_simd(instruction)
-        else                    encode_immediates(instruction)
+        when .gc_prefix?     then encode_gc(instruction)
+        when .fc_prefix?     then encode_fc(instruction)
+        when .simd_prefix?   then encode_simd(instruction)
+        when .atomic_prefix? then encode_atomic(instruction)
+        else                      encode_immediates(instruction)
         end
       end
     end
@@ -175,6 +176,19 @@ module Awsm::Binary
         simd(instruction.simd_opcode)
         encode_memarg(instruction.memarg)
         @writer.write_byte(instruction.lane)
+      else
+        raise unsupported(instruction)
+      end
+    end
+
+    private def encode_atomic(instruction : AST::Instruction) : Nil
+      case instruction
+      when AST::AtomicMemInstruction
+        @writer.write_u32(instruction.atomic_opcode.value)
+        encode_memarg(instruction.memarg)
+      when AST::AtomicFenceInstruction
+        @writer.write_u32(AST::AtomicOpcode::AtomicFence.value)
+        @writer.write_byte(0_u8)
       else
         raise unsupported(instruction)
       end

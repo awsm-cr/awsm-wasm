@@ -3,6 +3,9 @@ require "./reader"
 module Awsm::Binary
   # Type encodings.
   class Reader
+    # Set in the flags of the limits of shared memory.
+    private SHARED = 0x02_u8
+
     # Reads a value type.
     def read_value_type : Types::ValueType
       case byte = read_byte
@@ -95,18 +98,24 @@ module Awsm::Binary
       read_vector { read_sub_type }
     end
 
-    # Reads memory or table limits.
+    # Reads table limits.
     def read_limits : Types::Limits
-      flags = read_byte
+      read_limits(read_byte)
+    end
+
+    # Reads the limits that *flags* announce.
+    private def read_limits(flags : UInt8) : Types::Limits
       raise Error::ParseError.new("malformed limits flags") unless flags.in?(0x00, 0x01, 0x04, 0x05)
       min = read_u64
       max = read_u64 if flags.bit(0) == 1
       Types::Limits.new(min, max, memory64: flags.bit(2) == 1)
     end
 
-    # Reads a memory type.
+    # Reads a memory type. A shared one may lack a maximum, which is for
+    # validation to reject.
     def read_mem_type : Types::MemType
-      Types::MemType.new(read_limits)
+      flags = read_byte
+      Types::MemType.new(read_limits(flags & ~SHARED), shared: flags & SHARED != 0)
     end
 
     # Reads a table type.

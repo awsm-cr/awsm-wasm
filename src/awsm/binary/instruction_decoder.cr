@@ -108,6 +108,7 @@ module Awsm::Binary
       when .ref_func?                   then AST::RefFuncInstruction.new(index)
       when .gc_prefix?                  then decode_gc
       when .fc_prefix?                  then decode_fc
+      when .atomic_prefix?              then decode_atomic
       when .simd_prefix?                then decode_simd
       else                                   AST::SimpleInstruction.new(opcode)
       end
@@ -181,6 +182,14 @@ module Awsm::Binary
       when .lane_op?       then AST::SimdLaneInstruction.new(opcode, @reader.read_byte)
       else                      AST::SimdInstruction.new(opcode)
       end
+    end
+
+    private def decode_atomic : AST::Instruction
+      code = @reader.read_u32
+      opcode = AST::AtomicOpcode.from_value?(code) || raise unknown(0xFE, code)
+      return AST::AtomicMemInstruction.new(opcode, decode_memarg) unless opcode.atomic_fence?
+      raise Error::ParseError.new("zero byte expected") unless @reader.read_byte == 0
+      AST::AtomicFenceInstruction.new
     end
 
     private def sixteen_bytes : StaticArray(UInt8, 16)
