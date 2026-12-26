@@ -116,15 +116,20 @@ module Awsm::Binary
       String.new(bytes)
     end
 
+    # Elements to make room for before any was read.
+    private INITIAL_CAPACITY = 4096
+
     # Reads a `u32` element count followed by that many elements, each read by
     # the block, which must consume at least one byte.
     def read_vector(& : -> T) : Array(T) forall T
       count = read_u32
-      # Rejecting impossible counts up front keeps allocation proportional to
-      # the input.
+      # Rejecting impossible counts up front, and making room for more elements only
+      # once there are some, keeps allocation proportional to the input.
       raise Error::UnexpectedEnd.new("vector") if count > remaining
       Work.spend(count)
-      Array(T).new(count.to_i32) { yield }
+      items = Array(T).new(Math.min(count, INITIAL_CAPACITY))
+      count.times { items << yield }
+      items
     end
   end
 end
